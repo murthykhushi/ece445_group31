@@ -1,3 +1,27 @@
+# Lab Notebook - 11/16/2026
+**Topic:** V2 board soldering 
+
+**Summary**: 
+- New parts and components came in for PCB
+- Noah and I soldered the board completely
+- Needed to program ST-Link 
+
+**Next Steps**: 
+- Going in tomorrow to start testing with ST-link and fully connected parts. 
+
+
+# Lab Notebook - 11/10/2026
+**Topic:** CPU percentage successfully under 10%
+
+**Objective**: Optimize the live inference script to lower camera cpu usage 
+
+**Summary**: 
+The Live Inference file was using over 15% cpu because of the vision pipeline, I made the following changes and they resulted in consistent cpu usages of ~1.5-2% (which we can see via telemetry testing)
+1. Throttled vision to 8 fps. Face detection used to run on every camera frame (~30 fps). It now runs about 8 times a second.
+2. Switched to VIDEO mode. MediaPipe detects the face once, then tracks it, instead of running full detection on every frame.
+3. Shrank frames to 320px wide. The model and color conversion process about 4x fewer pixels.
+4. Cheaper camera reads. The camera runs at 640x480, 15 fps, and grab() skips unneeded frames without decoding them.
+
 
 # Lab Notebook - 11/1/2026
 **Topic:** CPU / GPU Optimizations 
@@ -36,10 +60,10 @@ When testing live, performance accuracy increased noticeably, particularly in id
 
 **Topic:** Data Collection, Model Training & Live Iterations
 
-Completed a 2-hour data session capturing three focus states: "locked in," zero focus, and mixed. The logger recorded all 6 features alongside the `focus_score`. The baseline Random Forest model trained on this cleaned data achieved an $R^2$ of ~4% (values were changing though).
+Completed a 2-hour data session capturing three focus states: very focused, zero focus, and mixed. The logger recorded all 6 features alongside the `focus_score`. The baseline Random Forest model trained on this cleaned data achieved an $R^2$ of ~4% (values were changing though).
 
 **Live Inference Iterations**
-Initial live testing clustered scores too tightly (15-40). I updated `live_inference.py` to use a hybrid scoring system:
+Initial live testing clustered scores too tightly (15-40) and would never score over ~50. I updated `live_inference.py` to use a hybrid scoring system:
 1. **ML Score (40%):** Personalized Random Forest prediction; highly responsive to active input.
 2. **Logical Base Score (60%):** Heuristic baseline that penalizes high PERCLOS and rewards productive apps (e.g., VS Code) even if keystrokes drop while reading code.
 3. **EMA Smoothing:** An Exponential Moving Average filter applied to the blended score to prevent erratic UI and hardware jumps.
