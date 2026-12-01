@@ -28,6 +28,43 @@ The optional CUDA requirements pin `kornia==0.8.2` because its detector takes BG
 
 For the MediaPipe reference, the existing `face_landmarker.task` is reused, or run `python src/download_models.py --mediapipe`. MediaPipe's GPU delegate is a separate backend, **not CUDA**; its documented Python GPU support is Ubuntu-specific. There is no silent GPU fallback.
 
+## Run the hardware scoring demo
+
+```sh
+python src/live_inference_test.py --mode baseline --port COM3
+```
+
+Replace `COM3` with your board's port. This demo uses the existing
+`focus_real_model.pkl` and MediaPipe `face_landmarker.task`. Its isolated
+`demo_vision.py` adapter supplies the legacy six-feature model's inputs; it does
+not use the v2 model or its 60-second metric contract. `--mode optimized` requests
+MediaPipe GPU and reports any CPU fallback. Hardware output uses the existing
+`$GF,<state>,<score>*<checksum>` protocol. Incoming petting events do not modify
+the host focus score. Hotkeys `1`–`4` temporarily override the four focus states;
+normal scoring resumes after 2 seconds.
+
+Focus updates every camera frame and reaches the board every 0.5 seconds.
+`src/demo_focus.py` holds the tuning constants. Visible, open eyes target 85;
+the model runs every 2 seconds and can adjust that target by at most 4 points.
+App identity has no separate bonus, and keyboard/mouse inputs use actual rolling
+60-second counts. Quiet reading can reach focused/highly focused without typing.
+
+Tracking loss gets 0.75 seconds of grace and closed eyes get 0.6 seconds for a
+blink. Continued absence targets 15; sustained closure ramps smoothly toward 15.
+The 15-second closure fraction adds a gradual fatigue penalty rather than an
+abrupt threshold drop. Scores move at most 8 points per second, with an exponential
+approach to the target so recovery and decline look smooth at different frame rates.
+After a camera stall longer than 2 seconds, scoring resumes from fresh observations
+without crediting or penalizing the unseen interval.
+
+In simulated continuous observations with a model prediction of 30, returning
+from score 30 reaches focused in about 4 seconds and score 80 in about 9 seconds.
+Sustained face loss from 85 drops below the focused state's exit threshold in about
+5 seconds. These are behavior cues from face visibility and eyes, not gaze tracking
+or a direct measurement of concentration. CSV logs include `Focus_Score`,
+`Focus_Target`, and `Focus_Reason` for tuning with real camera sessions.
+
+
 ## Run the vision service
 
 ```sh
