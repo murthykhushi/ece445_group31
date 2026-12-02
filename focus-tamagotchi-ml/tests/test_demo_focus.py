@@ -1,7 +1,11 @@
 import contextlib
 import io
+import csv
+import json
+from pathlib import Path
+import tempfile
 import unittest
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -290,18 +294,21 @@ class DemoVisionTests(unittest.TestCase):
 
 
 class DemoLoopTests(unittest.TestCase):
-    def run_loop(self, app, reading_mode=False):
+    def run_loop(self, app, reading_mode=False, duration=0, interrupt_after=None):
         import live_inference_test as demo
         now = [0.0]
         frames = [0]
         cap = Mock()
         def read_frame():
+            if interrupt_after is not None and frames[0] >= interrupt_after:
+                raise KeyboardInterrupt
             now[0] += .1
             frames[0] += 1
             return True, np.zeros((32, 32, 3), dtype=np.uint8)
         cap.read.side_effect = read_frame
         cap.isOpened.side_effect = lambda: frames[0] < 160
         vision = Mock()
+        vision.backend.actual_backend = 'mediapipe-cpu'
         vision.process_frame.return_value = dict(OPEN, ear=.3)
         desktop = Mock()
         desktop.get_current_metrics.side_effect = lambda: dict(
@@ -316,15 +323,31 @@ class DemoLoopTests(unittest.TestCase):
                 stack.enter_context(patch('live_inference_test.' + name))
             stack.enter_context(patch('live_inference_test.cv2.waitKey', return_value=-1))
             stack.enter_context(patch('live_inference_test.time.monotonic', side_effect=lambda: now[0]))
-            stack.enter_context(patch('live_inference_test.open', mock_open()))
-            argv = ['live_inference_test.py', '--mode', 'baseline']
+            directory = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'run'
+            argv = ['live_inference_test.py', '--mode', 'baseline', '--warmup', '1', '--log-dir', str(directory)]
+            if duration:
+                argv.extend(['--duration', str(duration)])
             if reading_mode:
                 argv.append('--reading-mode')
             stack.enter_context(patch('sys.argv', argv))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             demo.main()
-        self.assertGreaterEqual(companion.send_packet.call_count, 26)
-        self.assertGreaterEqual(desktop.get_current_metrics.call_count, 26)
+            with (directory / 'telemetry.csv').open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertIn('cpu_machine_percent', rows[0])
+            self.assertIn('system_cpu_percent', rows[0])
+            self.assertNotIn('CPU_Percent', rows[0])
+            summary = json.loads((directory / 'summary.json').read_text())
+            self.assertGreater(summary['post_warmup_seconds'], 0)
+            self.last_run_rows = rows
+            self.last_run_frames = frames[0]
+        cap.release.assert_called_once()
+        companion.close.assert_called_once()
+        desktop.close.assert_called_once()
+        vision.close.assert_called_once()
+        minimum_updates = 3 if duration or interrupt_after else 26
+        self.assertGreaterEqual(companion.send_packet.call_count, minimum_updates)
+        self.assertGreaterEqual(desktop.get_current_metrics.call_count, minimum_updates)
         desktop.reset_metrics.assert_not_called()
         return [call.args[1] for call in companion.send_packet.call_args_list]
 
@@ -339,3 +362,14 @@ class DemoLoopTests(unittest.TestCase):
     def test_reading_flag_works_without_typing(self):
         scores = self.run_loop('Code', reading_mode=True)
         self.assertGreater(scores[-1], 80)
+
+    def test_timed_run_stops_and_saves_cpu_results(self):
+        self.run_loop('Code', duration=2)
+        self.assertLessEqual(self.last_run_frames, 21)
+        self.assertGreaterEqual(float(self.last_run_rows[-1]['elapsed_s']), 2)
+
+    def test_ctrl_c_saves_final_partial_interval(self):
+        self.run_loop('Code', interrupt_after=25)
+        self.assertEqual(self.last_run_frames, 25)
+        self.assertAlmostEqual(float(self.last_run_rows[-1]['elapsed_s']), 2.5)
+        self.assertLess(float(self.last_run_rows[-1]['interval_s']), 1)
