@@ -64,8 +64,12 @@ class DesktopPipeline:
 
     def get_current_metrics(self):
         with self.lock:
-            self._purge(time.monotonic())
+            now = time.monotonic()
+            self._purge(now)
             keys, clicks = len(self.keystrokes), len(self.mouse_clicks)
+            last_input_at = max((events[-1] for events in (self.keystrokes, self.mouse_clicks)
+                                 if events), default=None)
         app = self.get_active_app()
         return dict(active_app_encoded=self.app_encoder.get(app, 0), keystrokes=keys,
-                    mouse_clicks=clicks, active_app_name=app)
+                    mouse_clicks=clicks, active_app_name=app,
+                    last_input_at=last_input_at)

@@ -34,36 +34,55 @@ For the MediaPipe reference, the existing `face_landmarker.task` is reused, or r
 python src/live_inference_test.py --mode baseline --port COM3
 ```
 
-Replace `COM3` with your board's port. This demo uses the existing
-`focus_real_model.pkl` and MediaPipe `face_landmarker.task`. Its isolated
-`demo_vision.py` adapter supplies the legacy six-feature model's inputs; it does
-not use the v2 model or its 60-second metric contract. `--mode optimized` requests
-MediaPipe GPU and reports any CPU fallback. Hardware output uses the existing
-`$GF,<state>,<score>*<checksum>` protocol. Incoming petting events do not modify
-the host focus score. Hotkeys `1`–`4` temporarily override the four focus states;
-normal scoring resumes after 2 seconds.
+Replace `COM3` with your board's port. This demo uses MediaPipe
+`face_landmarker.task` for the eye/face cues. `--mode optimized` requests MediaPipe
+GPU and reports any CPU fallback. A trained focus pickle is no longer required
+for this demo; the v2 training and inference tools remain separate.
 
-Focus updates every camera frame and reaches the board every 0.5 seconds.
-`src/demo_focus.py` holds the tuning constants. Visible, open eyes target 85;
-the model runs every 2 seconds and can adjust that target by at most 4 points.
-App identity has no separate bonus, and keyboard/mouse inputs use actual rolling
-60-second counts. Quiet reading can reach focused/highly focused without typing.
+Focus updates every camera frame; desktop context and device output update every
+0.5 seconds. `src/demo_focus.py` holds the tuning constants. Merely being visible
+with open eyes targets **62**, including when a work app is open but idle.
+The default work apps are **Code (VS Code) and Terminal**. Recent input observed
+in at least two distinct seconds while a selected app is active starts a gradual
+buildup toward **86** over eight seconds, followed by the smooth score response.
+A single click or activity before switching into the work app cannot earn that
+credit. After ten seconds without input, work credit fades over twelve seconds.
+Switching to an unselected app or losing desktop context removes the work bonus.
+This uses event timing, not typing speed, and does not record keystroke contents.
 
-Tracking loss gets 0.75 seconds of grace and closed eyes get 0.6 seconds for a
-blink. Continued absence targets 15; sustained closure ramps smoothly toward 15.
-The 15-second closure fraction adds a gradual fatigue penalty rather than an
-abrupt threshold drop. Scores move at most 8 points per second, with an exponential
-approach to the target so recovery and decline look smooth at different frame rates.
-After a camera stall longer than 2 seconds, scoring resumes from fresh observations
-without crediting or penalizing the unseen interval.
+For quiet reading or thinking, press **r** in the preview to toggle reading mode,
+or start with `--reading-mode`. Reading mode allows work credit without typing
+**only in a selected work app**; the preview shows whether it is on. For example:
 
-In simulated continuous observations with a model prediction of 30, returning
-from score 30 reaches focused in about 4 seconds and score 80 in about 9 seconds.
-Sustained face loss from 85 drops below the focused state's exit threshold in about
-5 seconds. These are behavior cues from face visibility and eyes, not gaze tracking
-or a direct measurement of concentration. CSV logs include `Focus_Score`,
-`Focus_Target`, and `Focus_Reason` for tuning with real camera sessions.
+```sh
+# Read code in VS Code without needing to type.
+python src/live_inference_test.py --mode baseline --port COM3 --reading-mode
+# Explicitly select a browser for a reading session.
+python src/live_inference_test.py --mode baseline --port COM3 --work-app "Google Chrome" --reading-mode
+```
 
+Repeated `--work-app` flags replace the default list and match the foreground app
+name ignoring case. Browsers are neutral by default. Optional `--distracting-app`
+flags target 35 for those apps and take priority over work/reading selections.
+App-level context cannot distinguish work and entertainment tabs in the same
+browser. On systems without foreground-app detection (currently Linux), unknown
+context remains neutral. Reading mode declares intent; it does not verify reading.
+
+Eye signals now apply penalties rather than earning the high score. Tracking loss
+gets 0.75 seconds of grace and closed eyes get 0.6 seconds for a blink. Continued
+absence targets 15; sustained closure ramps smoothly toward 15, even in reading
+mode. The 15-second closure fraction adds a gradual fatigue penalty. Scores move
+at most eight points per second. The old mixed-feature model no longer contributes
+to this demo's score, so it cannot double-count input or override task context.
+
+In simulated continuous work activity, the score reaches about 81 after ten
+seconds and 85 after fifteen seconds; idle viewing stays at 62. These are behavioral
+cues rather than a direct measurement of concentration. CSV logs include
+`Focus_Score`, `Focus_Target`, and `Focus_Reason` for testing actual camera sessions.
+
+Hardware output uses the existing `$GF,<state>,<score>*<checksum>` protocol.
+Incoming petting events do not modify the host focus score. Hotkeys `1`–`4`
+temporarily override the four focus states; normal scoring resumes after 2 seconds.
 
 ## Run the vision service
 

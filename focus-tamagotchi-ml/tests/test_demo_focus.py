@@ -17,47 +17,125 @@ MISSING = dict(face_detected=False)
 CLOSED = dict(face_detected=True, perclos=.6, is_closed=1)
 
 
-def run_scenario(scorer, face_at, seconds, fps=30, start=0.0, model=30):
+def work_context(now):
+    return dict(active_app_name='Code', last_input_at=now)
+
+
+def reading_context(now):
+    return dict(active_app_name='Code', last_input_at=None)
+
+
+def run_scenario(scorer, face_at, seconds, fps=30, start=0.0, context_at=None):
     samples = []
+    next_context_time = start
     for step in range(int(seconds * fps) + 1):
         now = start + step / fps
-        if step % (2 * fps) == 0:
-            scorer.set_model_prediction(model, now)
+        if context_at is not None and now + 1e-9 >= next_context_time:
+            scorer.set_desktop_context(context_at(now), now)
+            next_context_time = now + .5
         samples.append(scorer.observe(face_at(now), now))
     return samples
 
 
 class DemoFocusTests(unittest.TestCase):
-    def test_low_score_recovers_without_typing_or_high_model_prediction(self):
-        scorer = FocusScorer(30)
-        scores = run_scenario(scorer, lambda _: OPEN, 12, model=0)
-        self.assertGreaterEqual(scores[4 * 30], 60)
-        self.assertGreaterEqual(scores[-1], 80)
-        self.assertEqual(classify_with_hysteresis(round(scores[-1]), STATE_FOCUSED), STATE_HIGHLY_FOCUSED)
+    def test_staring_alone_never_builds_a_high_score(self):
+        for app in ('Unknown', 'Code', 'Terminal', 'Google Chrome'):
+            scorer = FocusScorer()
+            scores = run_scenario(scorer, lambda _: OPEN, 120,
+                                  context_at=lambda t: dict(active_app_name=app, last_input_at=None))
+            self.assertLessEqual(max(scores), 65)
+            self.assertAlmostEqual(scores[-1], 62)
 
-    def test_sustained_missing_face_falls_promptly(self):
-        scores = run_scenario(FocusScorer(85), lambda _: MISSING, 9)
-        self.assertEqual(scores[15], 85)  # Half-second grace.
+    def test_high_initial_score_decays_to_uncertain_without_work(self):
+        scorer = FocusScorer(85)
+        run_scenario(scorer, lambda _: OPEN, 20, context_at=reading_context)
+        self.assertLess(scorer.score, 65)
+
+    def test_sustained_work_builds_high_score(self):
+        for app in ('Code', 'Terminal'):
+            scorer = FocusScorer()
+            run_scenario(scorer, lambda _: OPEN, 15,
+                         context_at=lambda t: dict(active_app_name=app, last_input_at=t))
+            self.assertGreater(scorer.score, 80)
+            self.assertLessEqual(scorer.score, 86)
+
+    def test_activity_in_unknown_or_browser_app_is_not_work(self):
+        for app in ('Unknown', 'Google Chrome'):
+            scorer = FocusScorer()
+            run_scenario(scorer, lambda _: OPEN, 30,
+                         context_at=lambda t: dict(active_app_name=app, last_input_at=t))
+            self.assertAlmostEqual(scorer.score, 62)
+
+    def test_one_click_cannot_build_high_score(self):
+        scorer = FocusScorer()
+        run_scenario(scorer, lambda _: OPEN, 30,
+                     context_at=lambda t: dict(active_app_name='Code', last_input_at=0))
+        self.assertAlmostEqual(scorer.score, 62)
+
+    def test_activity_before_app_switch_does_not_carry_over(self):
+        scorer = FocusScorer()
+        run_scenario(scorer, lambda _: OPEN, 20,
+                     context_at=lambda t: dict(active_app_name='Google Chrome' if t < 5 else 'Code',
+                                               last_input_at=min(t, 4.5)))
+        self.assertAlmostEqual(scorer.score, 62)
+
+    def test_work_credit_fades_after_input_stops(self):
+        scorer = FocusScorer()
+        run_scenario(scorer, lambda _: OPEN, 20, context_at=work_context)
+        self.assertGreater(scorer.score, 80)
+        run_scenario(scorer, lambda _: OPEN, 40, start=20,
+                     context_at=lambda t: dict(active_app_name='Code', last_input_at=20))
+        self.assertLess(scorer.score, 65)
+
+    def test_reading_mode_requires_selected_app_but_not_typing(self):
+        for app, expected_high in [('Code', True), ('Google Chrome', False)]:
+            scorer = FocusScorer(reading_mode=True)
+            run_scenario(scorer, lambda _: OPEN, 15,
+                         context_at=lambda t: dict(active_app_name=app, last_input_at=None))
+            self.assertEqual(scorer.score >= 80, expected_high)
+        scorer = FocusScorer(work_apps=['Google Chrome'], reading_mode=True)
+        run_scenario(scorer, lambda _: OPEN, 15,
+                     context_at=lambda t: dict(active_app_name='google chrome', last_input_at=None))
+        self.assertGreater(scorer.score, 80)
+
+    def test_disabling_reading_mode_removes_unearned_credit(self):
+        scorer = FocusScorer(reading_mode=True)
+        run_scenario(scorer, lambda _: OPEN, 20, context_at=reading_context)
+        scorer.set_reading_mode(False)
+        run_scenario(scorer, lambda _: OPEN, 15, start=20, context_at=reading_context)
+        self.assertLess(scorer.score, 65)
+
+    def test_distracting_app_takes_priority_over_reading_and_work(self):
+        scorer = FocusScorer(work_apps=['Code'], distracting_apps=['Code'], reading_mode=True)
+        run_scenario(scorer, lambda _: OPEN, 20, context_at=work_context)
+        self.assertAlmostEqual(scorer.score, 35, delta=1)
+
+    def test_sustained_missing_face_falls_even_in_reading_mode(self):
+        scorer = FocusScorer(85, reading_mode=True)
+        scores = run_scenario(scorer, lambda _: MISSING, 9, context_at=reading_context)
+        self.assertEqual(scores[15], 85)
         self.assertLess(scores[5 * 30], 55)
         self.assertLess(scores[-1], 30)
 
-    def test_short_blink_and_tracking_dropout_do_not_lower_score(self):
+    def test_brief_blink_and_tracking_dropout_hold_score(self):
         for transient in (CLOSED, MISSING):
-            scorer = FocusScorer(80)
+            scorer = FocusScorer(62)
             scores = run_scenario(scorer, lambda t: transient if 1 <= t < 1.3 else OPEN, 3)
-            self.assertGreaterEqual(min(scores), 80)
-            self.assertGreaterEqual(scores[-1], scores[29])
+            self.assertAlmostEqual(min(scores), 62)
+            self.assertAlmostEqual(max(scores), 62)
 
     def test_sustained_closed_eyes_lower_score_then_recover(self):
-        scorer = FocusScorer(85)
-        scores = run_scenario(scorer, lambda t: CLOSED if t < 8 else OPEN, 14)
+        scorer = FocusScorer(85, reading_mode=True)
+        scores = run_scenario(scorer, lambda t: CLOSED if t < 8 else OPEN, 22,
+                              context_at=reading_context)
         self.assertLess(scores[7 * 30], 40)
-        self.assertGreater(scores[-1], 65)
+        self.assertGreater(scores[-1], 80)
         self.assertGreater(scores[9 * 30], scores[8 * 30])
 
     def test_score_change_per_second_is_bounded(self):
         for fps in (5, 15, 30, 60):
-            scores = run_scenario(FocusScorer(20), lambda t: OPEN if t < 8 else MISSING, 18, fps)
+            scores = run_scenario(FocusScorer(20), lambda t: OPEN if t < 8 else MISSING,
+                                  18, fps, context_at=work_context)
             for previous, current in zip(scores, scores[1:]):
                 self.assertLessEqual(current - previous, MAX_RISE_PER_SEC / fps + 1e-6)
                 self.assertLessEqual(previous - current, MAX_FALL_PER_SEC / fps + 1e-6)
@@ -68,18 +146,10 @@ class DemoFocusTests(unittest.TestCase):
         values = []
         for fps in (15, 30, 60):
             scorer = FocusScorer(30)
-            run_scenario(scorer, lambda t: OPEN if t < 6 else MISSING, 10, fps)
+            run_scenario(scorer, lambda t: OPEN if t < 6 else MISSING, 10, fps,
+                         context_at=work_context)
             values.append(scorer.score)
         self.assertLess(max(values) - min(values), 0.6)
-
-    def test_model_cannot_prevent_focus_or_hide_absence(self):
-        for model in (0, 100):
-            scorer = FocusScorer(70)
-            run_scenario(scorer, lambda _: OPEN, 20, model=model)
-            self.assertGreaterEqual(scorer.score, 80)
-            self.assertLess(scorer.score, 90)
-            run_scenario(scorer, lambda _: MISSING, 10, start=20, model=model)
-            self.assertLess(scorer.score, 30)
 
     def test_rolling_closure_penalty_has_no_threshold_cliff(self):
         targets = []
@@ -89,18 +159,17 @@ class DemoFocusTests(unittest.TestCase):
             targets.append(scorer.target)
         self.assertLess(max(targets) - min(targets), 2)
 
-    def test_long_camera_stall_does_not_invent_evidence(self):
-        scorer = FocusScorer(70)
-        scorer.observe(OPEN, 0)
-        scorer.observe(OPEN, 30)
-        self.assertEqual(scorer.score, 70)
-        scorer.observe(OPEN, 30.1)
-        self.assertGreater(scorer.score, 70)
-
-    def test_invalid_prediction_and_reversed_clock_are_rejected(self):
+    def test_stalled_camera_does_not_earn_work_credit(self):
         scorer = FocusScorer()
-        with self.assertRaises(ValueError):
-            scorer.set_model_prediction(float('nan'), 0)
+        scorer.set_desktop_context(work_context(0), 0)
+        scorer.observe(OPEN, 0)
+        scorer.set_desktop_context(work_context(30), 30)
+        scorer.observe(OPEN, 30)
+        self.assertEqual(scorer.score, 62)
+        self.assertEqual(scorer.engagement, 0)
+
+    def test_reversed_clock_is_rejected(self):
+        scorer = FocusScorer()
         scorer.observe(OPEN, 1)
         with self.assertRaises(ValueError):
             scorer.observe(OPEN, .9)
@@ -113,12 +182,13 @@ class DemoFocusTests(unittest.TestCase):
         run_scenario(scorer, lambda _: OPEN, 4, start=1)
         self.assertGreater(scorer.score, 30)
 
-    def test_stale_model_prediction_expires(self):
-        scorer = FocusScorer()
-        scorer.set_model_prediction(100, 0)
-        for step in range(181):
-            scorer.observe(OPEN, step / 30)
-        self.assertEqual(scorer.target, 85)
+    def test_stale_context_cannot_keep_high_score(self):
+        scorer = FocusScorer(reading_mode=True)
+        run_scenario(scorer, lambda _: OPEN, 20, context_at=reading_context)
+        self.assertGreater(scorer.score, 80)
+        run_scenario(scorer, lambda _: OPEN, 20, start=20)
+        self.assertEqual(scorer.target, 62)
+        self.assertLess(scorer.score, 65)
 
 
 class FakeSerial:
@@ -220,7 +290,7 @@ class DemoVisionTests(unittest.TestCase):
 
 
 class DemoLoopTests(unittest.TestCase):
-    def test_continuous_hardware_updates_use_real_minute_counts(self):
+    def run_loop(self, app, reading_mode=False):
         import live_inference_test as demo
         now = [0.0]
         frames = [0]
@@ -230,39 +300,42 @@ class DemoLoopTests(unittest.TestCase):
             frames[0] += 1
             return True, np.zeros((32, 32, 3), dtype=np.uint8)
         cap.read.side_effect = read_frame
-        cap.isOpened.side_effect = lambda: frames[0] < 100
-        model = Mock()
-        model.feature_names_in_ = ['ear', 'perclos', 'is_closed', 'active_app', 'keystrokes', 'mouse_clicks']
-        model.predict.return_value = [30]
+        cap.isOpened.side_effect = lambda: frames[0] < 160
         vision = Mock()
         vision.process_frame.return_value = dict(OPEN, ear=.3)
         desktop = Mock()
-        desktop.get_current_metrics.return_value = dict(active_app_encoded=0, keystrokes=7, mouse_clicks=3)
+        desktop.get_current_metrics.side_effect = lambda: dict(
+            active_app_encoded=0, active_app_name=app, keystrokes=7, mouse_clicks=3,
+            last_input_at=None if reading_mode else now[0])
         companion = Mock()
         with contextlib.ExitStack() as stack:
             for name, value in [('DemoVisionPipeline', vision), ('DesktopPipeline', desktop),
-                                ('TamagotchiSerial', companion), ('cv2.VideoCapture', cap),
-                                ('joblib.load', model)]:
+                                ('TamagotchiSerial', companion), ('cv2.VideoCapture', cap)]:
                 stack.enter_context(patch('live_inference_test.' + name, return_value=value))
             for name in ('cv2.imshow', 'cv2.putText', 'cv2.destroyAllWindows'):
                 stack.enter_context(patch('live_inference_test.' + name))
             stack.enter_context(patch('live_inference_test.cv2.waitKey', return_value=-1))
             stack.enter_context(patch('live_inference_test.time.monotonic', side_effect=lambda: now[0]))
-            stack.enter_context(patch('live_inference_test.os.path.exists', return_value=True))
             stack.enter_context(patch('live_inference_test.open', mock_open()))
-            stack.enter_context(patch('sys.argv', ['live_inference_test.py', '--mode', 'baseline']))
+            argv = ['live_inference_test.py', '--mode', 'baseline']
+            if reading_mode:
+                argv.append('--reading-mode')
+            stack.enter_context(patch('sys.argv', argv))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             demo.main()
-        self.assertGreaterEqual(companion.send_packet.call_count, 16)
-        self.assertGreaterEqual(model.predict.call_count, 4)
-        self.assertLessEqual(model.predict.call_count, 5)
-        for call in model.predict.call_args_list:
-            row = call.args[0].iloc[0]
-            self.assertEqual(row['keystrokes'], 7)
-            self.assertEqual(row['mouse_clicks'], 3)
+        self.assertGreaterEqual(companion.send_packet.call_count, 26)
+        self.assertGreaterEqual(desktop.get_current_metrics.call_count, 26)
         desktop.reset_metrics.assert_not_called()
-        sent = [call.args[1] for call in companion.send_packet.call_args_list]
-        self.assertGreaterEqual(sent[-1], 80)
-        self.assertTrue(all(a <= b for a, b in zip(sent, sent[1:])))
-        for call in companion.send_packet.call_args_list:
-            self.assertEqual(call.args[0], STATE_HIGHLY_FOCUSED if call.args[1] >= 80 else STATE_FOCUSED)
+        return [call.args[1] for call in companion.send_packet.call_args_list]
+
+    def test_work_activity_reaches_device(self):
+        scores = self.run_loop('Code')
+        self.assertGreater(scores[-1], 80)
+
+    def test_unknown_app_does_not_earn_high_score(self):
+        scores = self.run_loop('Unknown')
+        self.assertLessEqual(max(scores), 65)
+
+    def test_reading_flag_works_without_typing(self):
+        scores = self.run_loop('Code', reading_mode=True)
+        self.assertGreater(scores[-1], 80)
