@@ -4,8 +4,9 @@ Live Focus Inference & Hardware Telemetry (live_inference_test.py)
 Capabilities:
 - Updates focus continuously from sustained face/eye evidence, with brief blink
   and tracking-loss grace periods and bounded changes per second.
-- Runs the legacy model every 2s as a small (+/-4 point) adjustment; desktop inputs
-  are real rolling 60-second counts, so quiet reading does not require typing.
+- Neutral visible activity targets 62; sustained activity in selected work apps
+  builds toward 86. Reading mode explicitly permits quiet work in selected apps.
+- Eyes only apply fatigue/absence penalties. The legacy model is not used.
 - Classifies scores into 4 hysteresis-buffered behavioral states:
   [0] Highly Focused (>=80) | [1] Focused (60-79) | [2] Distracted (30-59) | [3] Highly Distracted (<30)
 - Bi-directional UART: Streams `$GF,<state>,<score>*<checksum>\n` packets to the MCU and
@@ -23,26 +24,23 @@ Examples:
 OpenCV Window Hotkeys:
   [1] Force State 0 (Score: 92)   [3] Force State 2 (Score: 45)
   [2] Force State 1 (Score: 72)   [4] Force State 3 (Score: 15)
+  [r] Toggle reading mode for selected work apps
   [q] Quit and safely close serial/CSV logs
 """
 
-from pathlib import Path
 import cv2
 import time
-import joblib
-import pandas as pd
-import os
 import psutil
 import csv
 import argparse
 import serial
 
 from demo_vision import DemoVisionPipeline
-from demo_focus import FocusScorer, POLL_INTERVAL_SEC, OUTPUT_INTERVAL_SEC, PERCLOS_WINDOW_SEC
+from demo_focus import (FocusScorer, POLL_INTERVAL_SEC, OUTPUT_INTERVAL_SEC,
+                        PERCLOS_WINDOW_SEC, DEFAULT_WORK_APPS)
 from desktop_pipeline import DesktopPipeline
 
 # Configuration
-MODEL_PATH = Path(__file__).resolve().parents[1] / "focus_real_model.pkl"
 LOG_INTERVAL_SEC = 1.0
 
 # Serial Configuration
@@ -169,14 +167,13 @@ def main():
                         help="Choose 'baseline' (CPU only) or 'optimized' (GPU accelerated)")
     parser.add_argument('--port', default=SERIAL_PORT,
                         help=f"Serial port for ESP32/STM32 (default: {SERIAL_PORT})")
+    parser.add_argument('--work-app', action='append', dest='work_apps',
+                        help='Repeat for task apps; defaults to Code and Terminal. Names match ignoring case.')
+    parser.add_argument('--distracting-app', action='append', default=[],
+                        help='Repeat for distracting apps; takes priority over work apps.')
+    parser.add_argument('--reading-mode', action='store_true',
+                        help='Allow quiet reading in selected work apps without keyboard/mouse activity')
     args = parser.parse_args()
-
-    if not os.path.exists(MODEL_PATH):
-        print(f"Error: {MODEL_PATH} not found. Train the model first.")
-        return
-
-    print("Loading focus model...")
-    model = joblib.load(MODEL_PATH)
 
     print(f"Initializing sensors in {args.mode.upper()} mode...")
     vision = DemoVisionPipeline(mode=args.mode, perclos_window_sec=PERCLOS_WINDOW_SEC)
@@ -187,7 +184,7 @@ def main():
     csv_filename = f'telemetry_{args.mode}.csv'
     csv_file = open(csv_filename, mode='w', newline='')
     writer = csv.writer(csv_file)
-    writer.writerow(["Timestamp", "CPU_Percent", "RAM_Percent", "Loop_Time_ms", "Full_Inference_Triggered",
+    writer.writerow(["Timestamp", "CPU_Percent", "RAM_Percent", "Loop_Time_ms", "Context_Updated",
                      "Focus_Score", "Focus_Target", "Focus_Reason"])
 
     psutil.cpu_percent(interval=None)
@@ -195,16 +192,18 @@ def main():
     last_poll_time = time.monotonic()
     last_log_time = time.monotonic()
     last_send_time = last_poll_time
-    scorer = FocusScorer()
+    scorer = FocusScorer(work_apps=args.work_apps if args.work_apps is not None else DEFAULT_WORK_APPS,
+                         distracting_apps=args.distracting_app, reading_mode=args.reading_mode)
     smoothed_score = scorer.score
     current_state = STATE_FOCUSED
 
-    print(f"Live scoring started. Model every {POLL_INTERVAL_SEC}s; hardware updates every {OUTPUT_INTERVAL_SEC}s. Logs: {csv_filename}.")
-    print("Demo Hotkeys: [1] Highly Focused | [2] Focused | [3] Distracted | [4] Highly Distracted | [q] Quit\n")
+    print(f"Live scoring started. Desktop context every {POLL_INTERVAL_SEC}s; hardware updates every {OUTPUT_INTERVAL_SEC}s. Logs: {csv_filename}.")
+    print(f"Work apps: {sorted(scorer.work_apps)} | Reading mode: {scorer.reading_mode}")
+    print("Demo Hotkeys: [1] Highly Focused | [2] Focused | [3] Distracted | [4] Highly Distracted | [r] Reading mode | [q] Quit\n")
 
     while cap.isOpened():
         loop_start = time.monotonic()
-        full_inference_triggered = False
+        context_updated = False
 
         ret, frame = cap.read()
         if not ret:
@@ -221,15 +220,9 @@ def main():
         time_left = POLL_INTERVAL_SEC - (current_time - last_poll_time)
 
         if time_left <= 0:
-            full_inference_triggered = True
+            context_updated = True
             desktop_metrics = desktop.get_current_metrics()
-            if face_metrics['face_detected']:
-                # DesktopPipeline already keeps an actual rolling minute of events.
-                X_live = [[face_metrics['ear'], face_metrics['perclos'],
-                           face_metrics['is_closed'], desktop_metrics['active_app_encoded'],
-                           desktop_metrics['keystrokes'], desktop_metrics['mouse_clicks']]]
-                raw = model.predict(pd.DataFrame(X_live, columns=model.feature_names_in_))[0]
-                scorer.set_model_prediction(raw, time.monotonic())
+            scorer.set_desktop_context(desktop_metrics, time.monotonic())
             last_poll_time = time.monotonic()
             time_left = POLL_INTERVAL_SEC
 
@@ -241,14 +234,14 @@ def main():
         if now - last_send_time >= OUTPUT_INTERVAL_SEC:
             companion.send_packet(current_state, displayed_score)
             last_send_time = now
-        if full_inference_triggered:
+        if now - last_log_time >= LOG_INTERVAL_SEC:
             print(f"Focus: {displayed_score} | Target: {scorer.target:.1f} | "
                   f"{scorer.reason} | State: {STATE_NAMES[current_state]}")
 
         # Update UI overlay on video feed
-        cv2.putText(frame, f"Mode: {args.mode.upper()} | Model in: {max(0, time_left):.1f}s | 'q' to quit",
+        cv2.putText(frame, f"Mode: {args.mode.upper()} | Reading: {'ON' if scorer.reading_mode else 'OFF'} | 'q' to quit",
                     (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
-        cv2.putText(frame, "Hotkeys: [1] >80 | [2] 60-80 | [3] 30-60 | [4] <30",
+        cv2.putText(frame, "[1-4] Demo states | [r] Reading mode",
                     (20, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
         if smoothed_score is not None:
@@ -268,6 +261,9 @@ def main():
         key = cv2.waitKey(1) & 0xFF
         if key == ord('q'):
             break
+        elif key == ord('r'):
+            scorer.set_reading_mode(not scorer.reading_mode)
+            print(f'Reading mode: {scorer.reading_mode}')
         elif key in (ord('1'), ord('2'), ord('3'), ord('4')):
             preset_scores = {ord('1'): 92.0, ord('2'): 72.0, ord('3'): 45.0, ord('4'): 15.0}
             smoothed_score = preset_scores[key]
@@ -275,18 +271,16 @@ def main():
             current_state = classify_with_hysteresis(smoothed_score, current_state)
             print(f"\n[DEMO OVERRIDE] State: {STATE_NAMES[current_state]} | Score: {smoothed_score:.0f}")
             companion.send_packet(current_state, smoothed_score)
-            last_poll_time = time.monotonic()
-            time_left = POLL_INTERVAL_SEC
 
         current_time = time.monotonic()
 
-        # Log telemetry every 1 second OR if we just did a full inference
-        if full_inference_triggered or (current_time - last_log_time >= LOG_INTERVAL_SEC):
+        # Log telemetry every second, including the current score explanation
+        if current_time - last_log_time >= LOG_INTERVAL_SEC:
             loop_time_ms = (current_time - loop_start) * 1000
             cpu_usage = psutil.cpu_percent(interval=None)
             ram_usage = psutil.virtual_memory().percent
 
-            writer.writerow([time.time(), cpu_usage, ram_usage, loop_time_ms, full_inference_triggered,
+            writer.writerow([time.time(), cpu_usage, ram_usage, loop_time_ms, context_updated,
                              round(scorer.score, 2), round(scorer.target, 2), scorer.reason])
             last_log_time = current_time
 

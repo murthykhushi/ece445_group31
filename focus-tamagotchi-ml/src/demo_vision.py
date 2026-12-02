@@ -1,7 +1,7 @@
-"""Isolated legacy features for the demo's existing six-feature focus model.
+"""Face and eye cues for the hardware scoring demo.
 
 The frame-count closure proxy here is not the v2 timestamp-based metric. Keeping
-this adapter separate lets the hardware demo use its existing trained artifact.
+this adapter separate preserves the v2 collection and training feature contract.
 """
 from collections import deque
 from pathlib import Path

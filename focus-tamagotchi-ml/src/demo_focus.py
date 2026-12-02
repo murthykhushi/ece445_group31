@@ -1,14 +1,22 @@
 """Time-based scoring for the hardware demo; all tuning is in seconds/points.
 
 Face and eye measurements are behavioral cues, not a measurement of attention.
-App choice and input activity only influence the bounded model adjustment.
+High scores require selected task context plus sustained activity, or explicit reading mode.
 """
 import math
 
-POLL_INTERVAL_SEC = 2.0  # Model prediction cadence; score updates every camera frame.
+POLL_INTERVAL_SEC = 0.5  # Desktop context cadence; score updates every camera frame.
+DEMO_OVERRIDE_SEC = 2.0
 OUTPUT_INTERVAL_SEC = 0.5
 PERCLOS_WINDOW_SEC = 15.0
-ATTENTIVE_TARGET = 85.0
+UNCERTAIN_TARGET = 62.0
+WORK_TARGET = 86.0
+OFF_TASK_TARGET = 35.0
+DEFAULT_WORK_APPS = ('Code', 'Terminal')
+CONTEXT_TTL_SEC = 2.0
+ACTIVITY_RECENCY_SEC = 10.0
+ENGAGEMENT_BUILD_SEC = 8.0
+ENGAGEMENT_FADE_SEC = 12.0
 DISTRACTED_TARGET = 15.0
 MISSING_GRACE_SEC = 0.75
 BLINK_GRACE_SEC = 0.60
@@ -18,8 +26,6 @@ FALL_TAU_SEC = 3.0
 MAX_RISE_PER_SEC = 8.0
 MAX_FALL_PER_SEC = 8.0
 MAX_OBSERVATION_GAP_SEC = 2.0
-MODEL_TTL_SEC = 5.0
-MODEL_MAX_ADJUSTMENT = 4.0
 
 
 def _clamp(value, lo, hi):
@@ -33,7 +39,8 @@ def _ramp(value, low, high):
 
 
 class FocusScorer:
-    def __init__(self, initial_score=70.0):
+    def __init__(self, initial_score=UNCERTAIN_TARGET, work_apps=DEFAULT_WORK_APPS,
+                 distracting_apps=(), reading_mode=False):
         self.score = _clamp(float(initial_score), 0.0, 100.0)
         self.target = self.score
         self.reason = 'Starting'
@@ -41,18 +48,61 @@ class FocusScorer:
         self.missing_since = None
         self.closed_since = None
         self.visible_since = None
-        self.model_score = None
-        self.model_at = None
+        self.work_apps = {app.strip().casefold() for app in work_apps if app.strip()}
+        self.distracting_apps = {app.strip().casefold() for app in distracting_apps if app.strip()}
+        self.reading_mode = reading_mode
+        self.context_at = None
+        self.app_since = None
+        self.active_app = ''
+        self.last_input_at = None
+        self.work_input_seconds = set()
+        self.engagement = 0.0
         self.override_until = None
 
-    def set_model_prediction(self, score, now):
-        score = float(score)
-        if not math.isfinite(score):
-            raise ValueError('Focus model returned a non-finite score')
-        self.model_score = _clamp(score, 0.0, 100.0)
-        self.model_at = now
+    def set_desktop_context(self, metrics, now):
+        app = str(metrics.get('active_app_name', '')).strip().casefold()
+        if app != self.active_app or self.context_at is None or now - self.context_at > CONTEXT_TTL_SEC:
+            self.app_since = now
+            self.engagement = 0.0
+            self.work_input_seconds.clear()
+        self.active_app, self.context_at = app, now
+        self.last_input_at = metrics.get('last_input_at')
+        if self.last_input_at is not None and self.app_since <= self.last_input_at <= now:
+            self.work_input_seconds.add(int(self.last_input_at))
+        self.work_input_seconds = {second for second in self.work_input_seconds if second > now - 15}
 
-    def override(self, score, now, duration=POLL_INTERVAL_SEC):
+    def set_reading_mode(self, enabled):
+        if bool(enabled) != self.reading_mode:
+            self.engagement = 0.0
+        self.reading_mode = bool(enabled)
+
+    def _task_target(self, face, now, dt):
+        if self.context_at is None or now - self.context_at > CONTEXT_TTL_SEC:
+            self.engagement = 0.0
+            return UNCERTAIN_TARGET, 'Task context unavailable'
+        if self.active_app in self.distracting_apps:
+            self.engagement = 0.0
+            return OFF_TASK_TARGET, 'Selected distracting app'
+        if self.active_app not in self.work_apps:
+            self.engagement = 0.0
+            return UNCERTAIN_TARGET, 'App not selected for this task'
+
+        recent_activity = (self.last_input_at is not None
+                           and self.app_since <= self.last_input_at <= now
+                           and now - self.last_input_at <= ACTIVITY_RECENCY_SEC
+                           and len(self.work_input_seconds) >= 2)
+        eligible = self.reading_mode or recent_activity
+        visible_open = face['face_detected'] and not face['is_closed']
+        if eligible:
+            if visible_open:
+                self.engagement = min(1.0, self.engagement + dt / ENGAGEMENT_BUILD_SEC)
+        else:
+            self.engagement = max(0.0, self.engagement - dt / ENGAGEMENT_FADE_SEC)
+        reason = ('Reading in selected work app' if self.reading_mode else
+                  'Sustained work activity' if recent_activity else 'Work app; waiting for activity')
+        return UNCERTAIN_TARGET + (WORK_TARGET - UNCERTAIN_TARGET) * self.engagement, reason
+
+    def override(self, score, now, duration=DEMO_OVERRIDE_SEC):
         self.score = _clamp(float(score), 0.0, 100.0)
         self.target = self.score
         self.override_until = now + duration
@@ -68,8 +118,10 @@ class FocusScorer:
         if dt > MAX_OBSERVATION_GAP_SEC:
             # A stalled camera provides no evidence about the unseen interval.
             self.missing_since = self.closed_since = self.visible_since = None
+            self.engagement = 0.0
             dt = 0.0
 
+        task_target, task_reason = self._task_target(face, now, dt)
         if not face['face_detected']:
             self.closed_since = self.visible_since = None
             if self.missing_since is None:
@@ -82,14 +134,11 @@ class FocusScorer:
             self.missing_since = None
             if self.visible_since is None:
                 self.visible_since = now
-            adjustment = 0.0
-            if self.model_at is not None and now - self.model_at <= MODEL_TTL_SEC:
-                adjustment = MODEL_MAX_ADJUSTMENT * (self.model_score - 50.0) / 50.0
             fraction = _clamp(float(face['perclos']), 0.0, 1.0)
             # Require history before using the rolling fraction after startup/loss.
             history_weight = _ramp(now - self.visible_since, 2.0, 5.0)
             fatigue_penalty = 20.0 * _ramp(fraction, 0.15, 0.65) * history_weight
-            attentive = ATTENTIVE_TARGET + adjustment - fatigue_penalty
+            attentive = task_target - fatigue_penalty
             if face['is_closed']:
                 if self.closed_since is None:
                     self.closed_since = now
@@ -103,7 +152,7 @@ class FocusScorer:
                     self.reason = 'Eyes held closed'
             else:
                 self.closed_since = None
-                self.target, self.reason = attentive, 'Eyes open / face visible'
+                self.target, self.reason = attentive, task_reason
 
         if self.override_until is not None and now < self.override_until:
             self.target, self.reason = self.score, 'Demo override'
