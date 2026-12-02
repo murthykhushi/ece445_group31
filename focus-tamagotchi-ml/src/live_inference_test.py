@@ -11,7 +11,8 @@ Capabilities:
   [0] Highly Focused (>=80) | [1] Focused (60-79) | [2] Distracted (30-59) | [3] Highly Distracted (<30)
 - Bi-directional UART: Streams `$GF,<state>,<score>*<checksum>\n` packets to the MCU and
   logs upstream hover events. Petting controls the servo on the MCU only.
-- Logs CPU/RAM/latency metrics every 1s to `telemetry_<mode>.csv`.
+- Logs application CPU/RSS, system CPU, frame timing and focus every second.
+- Writes a unique run directory with CSV, backend manifest and post-warmup summary.
 
 Usage:
   python live_inference_test.py [--mode {optimized,baseline}] [--port PORT]
@@ -30,8 +31,10 @@ OpenCV Window Hotkeys:
 
 import cv2
 import time
-import psutil
-import csv
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from pathlib import Path
+import math
 import argparse
 import serial
 
@@ -39,9 +42,10 @@ from demo_vision import DemoVisionPipeline
 from demo_focus import (FocusScorer, POLL_INTERVAL_SEC, OUTPUT_INTERVAL_SEC,
                         PERCLOS_WINDOW_SEC, DEFAULT_WORK_APPS)
 from desktop_pipeline import DesktopPipeline
+from demo_telemetry import DemoTelemetry
 
 # Configuration
-LOG_INTERVAL_SEC = 1.0
+ROOT = Path(__file__).resolve().parents[1]
 
 # Serial Configuration
 SERIAL_PORT = "COM3"     # Update to your ESP32/STM32 port (e.g., "COM3" or "/dev/cu.usbserial-0001")
@@ -173,127 +177,124 @@ def main():
                         help='Repeat for distracting apps; takes priority over work apps.')
     parser.add_argument('--reading-mode', action='store_true',
                         help='Allow quiet reading in selected work apps without keyboard/mouse activity')
+    parser.add_argument('--duration', type=float, default=0,
+                        help='Run for this many seconds; zero runs until q or Ctrl+C')
+    parser.add_argument('--warmup', type=float, default=30,
+                        help='Exclude the first N seconds from the CPU summary (default: 30)')
+    parser.add_argument('--log-dir', type=Path,
+                        help='New output directory; defaults to runs/demo-<mode>-<timestamp>')
     args = parser.parse_args()
+    if any(not math.isfinite(value) or value < 0 for value in (args.duration, args.warmup)):
+        parser.error('duration and warmup must be finite and nonnegative')
+    run_dir = args.log_dir or ROOT / 'runs' / datetime.now(timezone.utc).strftime(f'demo-{args.mode}-%Y%m%dT%H%M%S.%fZ')
+    if run_dir.exists():
+        parser.error(f'Log directory already exists: {run_dir}; choose a new directory')
 
-    print(f"Initializing sensors in {args.mode.upper()} mode...")
-    vision = DemoVisionPipeline(mode=args.mode, perclos_window_sec=PERCLOS_WINDOW_SEC)
-    desktop = DesktopPipeline()
-    companion = TamagotchiSerial(args.port, BAUD_RATE)
-    cap = cv2.VideoCapture(0)
+    try:
+        with ExitStack() as cleanup:
+            print(f"Initializing sensors in {args.mode.upper()} mode...")
+            vision = DemoVisionPipeline(mode=args.mode, perclos_window_sec=PERCLOS_WINDOW_SEC)
+            cleanup.callback(vision.close)
+            desktop = DesktopPipeline()
+            cleanup.callback(desktop.close)
+            companion = TamagotchiSerial(args.port, BAUD_RATE)
+            cleanup.callback(companion.close)
+            cap = cv2.VideoCapture(0)
+            cleanup.callback(cap.release)
+            cleanup.callback(cv2.destroyAllWindows)
 
-    csv_filename = f'telemetry_{args.mode}.csv'
-    csv_file = open(csv_filename, mode='w', newline='')
-    writer = csv.writer(csv_file)
-    writer.writerow(["Timestamp", "CPU_Percent", "RAM_Percent", "Loop_Time_ms", "Context_Updated",
-                     "Focus_Score", "Focus_Target", "Focus_Reason"])
+            telemetry = DemoTelemetry(run_dir, backend=vision.backend.actual_backend,
+                                      requested_mode=args.mode, warmup_sec=args.warmup, arguments=vars(args))
+            cleanup.callback(telemetry.close)
 
-    psutil.cpu_percent(interval=None)
-
-    last_poll_time = time.monotonic()
-    last_log_time = time.monotonic()
-    last_send_time = last_poll_time
-    scorer = FocusScorer(work_apps=args.work_apps if args.work_apps is not None else DEFAULT_WORK_APPS,
-                         distracting_apps=args.distracting_app, reading_mode=args.reading_mode)
-    smoothed_score = scorer.score
-    current_state = STATE_FOCUSED
-
-    print(f"Live scoring started. Desktop context every {POLL_INTERVAL_SEC}s; hardware updates every {OUTPUT_INTERVAL_SEC}s. Logs: {csv_filename}.")
-    print(f"Work apps: {sorted(scorer.work_apps)} | Reading mode: {scorer.reading_mode}")
-    print("Demo Hotkeys: [1] Highly Focused | [2] Focused | [3] Distracted | [4] Highly Distracted | [r] Reading mode | [q] Quit\n")
-
-    while cap.isOpened():
-        loop_start = time.monotonic()
-        context_updated = False
-
-        ret, frame = cap.read()
-        if not ret:
-            print("ERROR: Could not read from the webcam! Check your Camera permissions in System Settings.")
-            break
-
-        # Sensor events are informational; hover never modifies the focus score.
-        companion.poll_incoming_events()
-
-        # Process vision every frame so PERCLOS rolling history is accurate
-        face_metrics = vision.process_frame(frame)
-
-        current_time = time.monotonic()
-        time_left = POLL_INTERVAL_SEC - (current_time - last_poll_time)
-
-        if time_left <= 0:
-            context_updated = True
-            desktop_metrics = desktop.get_current_metrics()
-            scorer.set_desktop_context(desktop_metrics, time.monotonic())
             last_poll_time = time.monotonic()
-            time_left = POLL_INTERVAL_SEC
+            last_send_time = last_poll_time
+            scorer = FocusScorer(work_apps=args.work_apps if args.work_apps is not None else DEFAULT_WORK_APPS,
+                                 distracting_apps=args.distracting_app, reading_mode=args.reading_mode)
+            smoothed_score = scorer.score
+            current_state = STATE_FOCUSED
 
-        now = time.monotonic()
-        smoothed_score = scorer.observe(face_metrics, now)
-        # Match the integer score shown on the device to the state thresholds.
-        displayed_score = int(round(smoothed_score))
-        current_state = classify_with_hysteresis(displayed_score, current_state)
-        if now - last_send_time >= OUTPUT_INTERVAL_SEC:
-            companion.send_packet(current_state, displayed_score)
-            last_send_time = now
-        if now - last_log_time >= LOG_INTERVAL_SEC:
-            print(f"Focus: {displayed_score} | Target: {scorer.target:.1f} | "
-                  f"{scorer.reason} | State: {STATE_NAMES[current_state]}")
+            print(f"Live scoring started. Desktop context every {POLL_INTERVAL_SEC}s; hardware updates every {OUTPUT_INTERVAL_SEC}s. Logs: {run_dir}.")
+            print(f"Work apps: {sorted(scorer.work_apps)} | Reading mode: {scorer.reading_mode}")
+            print("Demo Hotkeys: [1] Highly Focused | [2] Focused | [3] Distracted | [4] Highly Distracted | [r] Reading mode | [q] Quit\n")
 
-        # Update UI overlay on video feed
-        cv2.putText(frame, f"Mode: {args.mode.upper()} | Reading: {'ON' if scorer.reading_mode else 'OFF'} | 'q' to quit",
-                    (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
-        cv2.putText(frame, "[1-4] Demo states | [r] Reading mode",
-                    (20, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+            while cap.isOpened() and (not args.duration or time.monotonic() - telemetry.start < args.duration):
+                loop_start = time.monotonic()
+                context_updated = False
 
-        if smoothed_score is not None:
-            if smoothed_score >= 60:
-                color = (0, 255, 0)      # Green (Focused / Highly Focused)
-            elif smoothed_score >= 30:
-                color = (0, 255, 255)    # Yellow (Distracted)
-            else:
-                color = (0, 0, 255)      # Red (Highly Distracted)
+                ret, frame = cap.read()
+                if not ret:
+                    print("ERROR: Could not read from the webcam! Check your Camera permissions in System Settings.")
+                    break
 
-            cv2.putText(frame, f"Focus: {displayed_score}/100 | {STATE_NAMES[current_state]}",
-                        (20, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
+                # Sensor events are informational; hover never modifies the focus score.
+                companion.poll_incoming_events()
 
-        cv2.imshow("Group 31 - Live Focus Inference", frame)
+                # Process vision every frame so PERCLOS rolling history is accurate
+                face_metrics = vision.process_frame(frame)
 
-        # Demo Hotkeys for instant verification
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord('q'):
-            break
-        elif key == ord('r'):
-            scorer.set_reading_mode(not scorer.reading_mode)
-            print(f'Reading mode: {scorer.reading_mode}')
-        elif key in (ord('1'), ord('2'), ord('3'), ord('4')):
-            preset_scores = {ord('1'): 92.0, ord('2'): 72.0, ord('3'): 45.0, ord('4'): 15.0}
-            smoothed_score = preset_scores[key]
-            scorer.override(smoothed_score, time.monotonic())
-            current_state = classify_with_hysteresis(smoothed_score, current_state)
-            print(f"\n[DEMO OVERRIDE] State: {STATE_NAMES[current_state]} | Score: {smoothed_score:.0f}")
-            companion.send_packet(current_state, smoothed_score)
+                current_time = time.monotonic()
+                time_left = POLL_INTERVAL_SEC - (current_time - last_poll_time)
 
-        current_time = time.monotonic()
+                if time_left <= 0:
+                    context_updated = True
+                    desktop_metrics = desktop.get_current_metrics()
+                    scorer.set_desktop_context(desktop_metrics, time.monotonic())
+                    last_poll_time = time.monotonic()
+                    time_left = POLL_INTERVAL_SEC
 
-        # Log telemetry every second, including the current score explanation
-        if current_time - last_log_time >= LOG_INTERVAL_SEC:
-            loop_time_ms = (current_time - loop_start) * 1000
-            cpu_usage = psutil.cpu_percent(interval=None)
-            ram_usage = psutil.virtual_memory().percent
+                now = time.monotonic()
+                smoothed_score = scorer.observe(face_metrics, now)
+                # Match the integer score shown on the device to the state thresholds.
+                displayed_score = int(round(smoothed_score))
+                current_state = classify_with_hysteresis(displayed_score, current_state)
+                if now - last_send_time >= OUTPUT_INTERVAL_SEC:
+                    companion.send_packet(current_state, displayed_score)
+                    last_send_time = now
+                # Update UI overlay on video feed
+                cv2.putText(frame, f"Mode: {args.mode.upper()} | Reading: {'ON' if scorer.reading_mode else 'OFF'} | 'q' to quit",
+                            (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
+                cv2.putText(frame, "[1-4] Demo states | [r] Reading mode",
+                            (20, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
-            writer.writerow([time.time(), cpu_usage, ram_usage, loop_time_ms, context_updated,
-                             round(scorer.score, 2), round(scorer.target, 2), scorer.reason])
-            last_log_time = current_time
+                if smoothed_score is not None:
+                    if smoothed_score >= 60:
+                        color = (0, 255, 0)      # Green (Focused / Highly Focused)
+                    elif smoothed_score >= 30:
+                        color = (0, 255, 255)    # Yellow (Distracted)
+                    else:
+                        color = (0, 0, 255)      # Red (Highly Distracted)
 
-    # Cleanup
-    csv_file.close()
-    companion.close()
-    desktop.close()
+                    cv2.putText(frame, f"Focus: {displayed_score}/100 | {STATE_NAMES[current_state]}",
+                                (20, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
 
-    vision.close()
+                cv2.imshow("Group 31 - Live Focus Inference", frame)
 
-    cap.release()
-    cv2.destroyAllWindows()
-    print("Inference stopped.")
+                # Demo Hotkeys for instant verification
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('r'):
+                    scorer.set_reading_mode(not scorer.reading_mode)
+                    print(f'Reading mode: {scorer.reading_mode}')
+                elif key in (ord('1'), ord('2'), ord('3'), ord('4')):
+                    preset_scores = {ord('1'): 92.0, ord('2'): 72.0, ord('3'): 45.0, ord('4'): 15.0}
+                    smoothed_score = preset_scores[key]
+                    scorer.override(smoothed_score, time.monotonic())
+                    current_state = classify_with_hysteresis(smoothed_score, current_state)
+                    print(f"\n[DEMO OVERRIDE] State: {STATE_NAMES[current_state]} | Score: {smoothed_score:.0f}")
+                    companion.send_packet(current_state, smoothed_score)
+
+                row = telemetry.record((time.monotonic() - loop_start) * 1000, scorer, context_updated)
+                if row is not None:
+                    phase = 'warm-up' if row['warmup'] else 'measured'
+                    accounting = '' if row['cpu_accounting_complete'] else ' | CPU accounting incomplete'
+                    print(f"Focus: {displayed_score} | Target: {scorer.target:.1f} | {scorer.reason} | "
+                          f"App CPU: {row['cpu_machine_percent']:.1f}% | "
+                          f"System CPU: {row['system_cpu_percent']:.1f}% | {phase}{accounting}")
+                if key == ord('q'):
+                    break
+    except KeyboardInterrupt:
+        pass
+    print(f"Inference stopped. CPU logs and summary: {run_dir}")
 
 
 if __name__ == "__main__":

@@ -84,6 +84,50 @@ Hardware output uses the existing `$GF,<state>,<score>*<checksum>` protocol.
 Incoming petting events do not modify the host focus score. Hotkeys `1`–`4`
 temporarily override the four focus states; normal scoring resumes after 2 seconds.
 
+## Measure CPU usage of the hardware demo
+
+Use the same `live_inference_test.py` program you present, with its camera preview,
+scoring, desktop hooks, and serial output running. For a 30-second warm-up followed
+by about ten minutes of measurement:
+
+```sh
+python src/live_inference_test.py --mode baseline --port COM3 --duration 630 --warmup 30 --log-dir runs/demo-cpu
+python src/live_inference_test.py --mode optimized --port COM3 --duration 630 --warmup 30 --log-dir runs/demo-optimized
+```
+
+Use your board's port and a new output directory for each run. Without `--log-dir`,
+a timestamped directory is created under `runs/`. Existing directories are rejected
+to preserve earlier measurements. Press `q` or Ctrl+C to stop early; the final
+partial interval and summary are saved during cleanup.
+
+The terminal prints **App CPU** (normalized process-tree CPU) and **System CPU**
+(the entire computer) separately every second. Each run contains:
+
+- `telemetry.csv`: application CPU, whole-system CPU, application RSS memory,
+  frame timing, completed FPS, and focus score/reason for each interval.
+- `summary.json`: post-warmup duration-weighted application CPU mean, sampled
+  interval p95, maximum, sample count, and measured duration. A run that ends
+  during warm-up has no post-warmup result rather than a misleading zero.
+- `manifest.json`: requested mode, actual backend, CPU normalization, logical
+  CPU count, platform, and command arguments.
+
+In the CSV, `cpu_machine_percent` is **100 × application process-tree CPU seconds /
+wall seconds / logical CPU count**. `cpu_core_percent` is the unnormalized value
+(100% means one fully occupied logical CPU). `system_cpu_percent` is whole-computer
+usage. The old ambiguous `CPU_Percent` column is no longer written.
+
+Exclude rows with `warmup=True` when analyzing the CSV yourself. Any interval
+overlapping warm-up is excluded from the summary. Check `cpu_accounting_complete`
+before treating results as a complete application measurement: denied process
+access or an observed child exiting marks affected intervals incomplete. Very
+short-lived children entirely between samples can still be missed. Summed RSS may
+double-count shared memory; sampling overhead is included in CPU usage.
+
+`--mode optimized` requests MediaPipe GPU, but may fall back to CPU. Check
+`backend_actual` and `fallback` in the files before calling a result a GPU run.
+These demo summaries measure the current hardware app; the separate vision
+benchmarks below measure the v2 pipeline.
+
 ## Run the vision service
 
 ```sh
