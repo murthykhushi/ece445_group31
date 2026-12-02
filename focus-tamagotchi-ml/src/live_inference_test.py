@@ -2,12 +2,14 @@
 Live Focus Inference & Hardware Telemetry (live_inference_test.py)
 
 Capabilities:
-- Computes an EMA-smoothed focus score (0-100) every 5s by blending a Random Forest 
-  model (40%) with a heuristic baseline (60%) using webcam (EAR/PERCLOS) and OS inputs.
+- Updates focus continuously from sustained face/eye evidence, with brief blink
+  and tracking-loss grace periods and bounded changes per second.
+- Runs the legacy model every 2s as a small (+/-4 point) adjustment; desktop inputs
+  are real rolling 60-second counts, so quiet reading does not require typing.
 - Classifies scores into 4 hysteresis-buffered behavioral states:
   [0] Highly Focused (>=80) | [1] Focused (60-79) | [2] Distracted (30-59) | [3] Highly Distracted (<30)
 - Bi-directional UART: Streams `$GF,<state>,<score>*<checksum>\n` packets to the MCU and
-  ingests upstream `EVENT:PET_BOOST:<pts>` ultrasonic petting events to reward focus score.
+  logs upstream hover events. Petting controls the servo on the MCU only.
 - Logs CPU/RAM/latency metrics every 1s to `telemetry_<mode>.csv`.
 
 Usage:
@@ -35,13 +37,12 @@ import csv
 import argparse
 import serial
 
-from vision_pipeline import VisionPipeline
+from demo_vision import DemoVisionPipeline
+from demo_focus import FocusScorer, POLL_INTERVAL_SEC, OUTPUT_INTERVAL_SEC, PERCLOS_WINDOW_SEC
 from desktop_pipeline import DesktopPipeline
 
 # Configuration
 MODEL_PATH = Path(__file__).resolve().parents[1] / "focus_real_model.pkl"
-POLL_INTERVAL_SEC = 5
-SMOOTHING_FACTOR = 0.30  # Proposal Eq (5): alpha = 0.30
 LOG_INTERVAL_SEC = 1.0
 
 # Serial Configuration
@@ -108,8 +109,9 @@ class TamagotchiSerial:
     """Bi-directional UART manager for $GF packets and upstream HC-SR04 petting events."""
     def __init__(self, port: str, baud: int):
         self.ser = None
+        self._receive_buffer = bytearray()
         try:
-            self.ser = serial.Serial(port, baud, timeout=0.05)
+            self.ser = serial.Serial(port, baud, timeout=0)
             print(f"[Serial] Connected to {port}. Waiting 2s for board boot...")
             time.sleep(2.0)
             self.ser.reset_input_buffer()
@@ -117,27 +119,26 @@ class TamagotchiSerial:
             print(f"[Serial Warning] Could not open {port}: {e}")
             print("[Serial Warning] Running in offline/host-only mode.\n")
 
-    def poll_incoming_events(self) -> int:
-        """Non-blockingly reads any upstream messages from ESP32 and returns total pet boost points."""
-        boost_pts = 0
+    def poll_incoming_events(self):
+        """Drain complete event lines without changing focus or blocking the camera."""
         if not (self.ser and self.ser.is_open):
-            return 0
+            return
         try:
-            while self.ser.in_waiting > 0:
-                line = self.ser.readline().decode("utf-8", errors="ignore").strip()
-                if not line:
-                    continue
+            self._receive_buffer.extend(self.ser.read(self.ser.in_waiting))
+            while b"\n" in self._receive_buffer:
+                raw, _, remaining = self._receive_buffer.partition(b"\n")
+                self._receive_buffer = bytearray(remaining)
+                line = raw.decode("utf-8", errors="ignore").strip()
                 if line.startswith("EVENT:PET_BOOST:"):
-                    pts = int(line.split(":")[-1])
-                    boost_pts += pts
-                    print(f"  <- [ESP32 Sensor] Hand Petting Detected! Boosting Focus Score by +{pts} pts")
+                    print("  <- [Board] Ignoring legacy pet score boost; update firmware for hover-only wagging.")
                 elif line.startswith("EVENT:"):
                     print(f"  <- [ESP32 Event] {line}")
-                elif line.startswith("ACK:") or line.startswith("NACK:"):
-                    print(f"  -> [Board] {line}")
-        except (serial.SerialException, ValueError) as e:
+                elif line.startswith(("ACK:", "NACK:", "ERR:", "STATUS:")):
+                    print(f"  <- [Board] {line}")
+            if len(self._receive_buffer) > 4096:
+                self._receive_buffer.clear()
+        except serial.SerialException as e:
             print(f"[Serial Read Warning] {e}")
-        return boost_pts
 
     def send_packet(self, state_id: int, score: float):
         clamped_score = max(0, min(100, int(round(score))))
@@ -178,7 +179,7 @@ def main():
     model = joblib.load(MODEL_PATH)
 
     print(f"Initializing sensors in {args.mode.upper()} mode...")
-    vision = VisionPipeline(mode=args.mode, perclos_window_sec=POLL_INTERVAL_SEC * 3)
+    vision = DemoVisionPipeline(mode=args.mode, perclos_window_sec=PERCLOS_WINDOW_SEC)
     desktop = DesktopPipeline()
     companion = TamagotchiSerial(args.port, BAUD_RATE)
     cap = cv2.VideoCapture(0)
@@ -186,20 +187,23 @@ def main():
     csv_filename = f'telemetry_{args.mode}.csv'
     csv_file = open(csv_filename, mode='w', newline='')
     writer = csv.writer(csv_file)
-    writer.writerow(["Timestamp", "CPU_Percent", "RAM_Percent", "Loop_Time_ms", "Full_Inference_Triggered"])
+    writer.writerow(["Timestamp", "CPU_Percent", "RAM_Percent", "Loop_Time_ms", "Full_Inference_Triggered",
+                     "Focus_Score", "Focus_Target", "Focus_Reason"])
 
     psutil.cpu_percent(interval=None)
 
-    last_poll_time = time.time()
-    last_log_time = time.time()
-    smoothed_score = 70.0
+    last_poll_time = time.monotonic()
+    last_log_time = time.monotonic()
+    last_send_time = last_poll_time
+    scorer = FocusScorer()
+    smoothed_score = scorer.score
     current_state = STATE_FOCUSED
 
-    print(f"Live inference started. Predicting every {POLL_INTERVAL_SEC}s. Saving logs to {csv_filename}.")
+    print(f"Live scoring started. Model every {POLL_INTERVAL_SEC}s; hardware updates every {OUTPUT_INTERVAL_SEC}s. Logs: {csv_filename}.")
     print("Demo Hotkeys: [1] Highly Focused | [2] Focused | [3] Distracted | [4] Highly Distracted | [q] Quit\n")
 
     while cap.isOpened():
-        loop_start = time.time()
+        loop_start = time.monotonic()
         full_inference_triggered = False
 
         ret, frame = cap.read()
@@ -207,21 +211,42 @@ def main():
             print("ERROR: Could not read from the webcam! Check your Camera permissions in System Settings.")
             break
 
-        # Non-blockingly poll ESP32 for upstream ultrasonic petting score boosts
-        pet_boost = companion.poll_incoming_events()
-        if pet_boost > 0:
-            smoothed_score = min(100.0, smoothed_score + pet_boost)
-            current_state = classify_with_hysteresis(smoothed_score, current_state)
-            companion.send_packet(current_state, smoothed_score)
+        # Sensor events are informational; hover never modifies the focus score.
+        companion.poll_incoming_events()
 
         # Process vision every frame so PERCLOS rolling history is accurate
         face_metrics = vision.process_frame(frame)
 
-        current_time = time.time()
-        time_left = int(POLL_INTERVAL_SEC - (current_time - last_poll_time))
+        current_time = time.monotonic()
+        time_left = POLL_INTERVAL_SEC - (current_time - last_poll_time)
+
+        if time_left <= 0:
+            full_inference_triggered = True
+            desktop_metrics = desktop.get_current_metrics()
+            if face_metrics['face_detected']:
+                # DesktopPipeline already keeps an actual rolling minute of events.
+                X_live = [[face_metrics['ear'], face_metrics['perclos'],
+                           face_metrics['is_closed'], desktop_metrics['active_app_encoded'],
+                           desktop_metrics['keystrokes'], desktop_metrics['mouse_clicks']]]
+                raw = model.predict(pd.DataFrame(X_live, columns=model.feature_names_in_))[0]
+                scorer.set_model_prediction(raw, time.monotonic())
+            last_poll_time = time.monotonic()
+            time_left = POLL_INTERVAL_SEC
+
+        now = time.monotonic()
+        smoothed_score = scorer.observe(face_metrics, now)
+        # Match the integer score shown on the device to the state thresholds.
+        displayed_score = int(round(smoothed_score))
+        current_state = classify_with_hysteresis(displayed_score, current_state)
+        if now - last_send_time >= OUTPUT_INTERVAL_SEC:
+            companion.send_packet(current_state, displayed_score)
+            last_send_time = now
+        if full_inference_triggered:
+            print(f"Focus: {displayed_score} | Target: {scorer.target:.1f} | "
+                  f"{scorer.reason} | State: {STATE_NAMES[current_state]}")
 
         # Update UI overlay on video feed
-        cv2.putText(frame, f"Mode: {args.mode.upper()} | Predicting in: {max(0, time_left)}s | 'q' to quit",
+        cv2.putText(frame, f"Mode: {args.mode.upper()} | Model in: {max(0, time_left):.1f}s | 'q' to quit",
                     (20, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
         cv2.putText(frame, "Hotkeys: [1] >80 | [2] 60-80 | [3] 30-60 | [4] <30",
                     (20, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
@@ -234,7 +259,7 @@ def main():
             else:
                 color = (0, 0, 255)      # Red (Highly Distracted)
 
-            cv2.putText(frame, f"Focus: {int(smoothed_score)}/100 | {STATE_NAMES[current_state]}",
+            cv2.putText(frame, f"Focus: {displayed_score}/100 | {STATE_NAMES[current_state]}",
                         (20, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
 
         cv2.imshow("Group 31 - Live Focus Inference", frame)
@@ -246,54 +271,14 @@ def main():
         elif key in (ord('1'), ord('2'), ord('3'), ord('4')):
             preset_scores = {ord('1'): 92.0, ord('2'): 72.0, ord('3'): 45.0, ord('4'): 15.0}
             smoothed_score = preset_scores[key]
+            scorer.override(smoothed_score, time.monotonic())
             current_state = classify_with_hysteresis(smoothed_score, current_state)
             print(f"\n[DEMO OVERRIDE] State: {STATE_NAMES[current_state]} | Score: {smoothed_score:.0f}")
             companion.send_packet(current_state, smoothed_score)
-            last_poll_time = time.time()
+            last_poll_time = time.monotonic()
+            time_left = POLL_INTERVAL_SEC
 
-        # Trigger full ML inference when the polling timer hits 0
-        if time_left <= 0:
-            full_inference_triggered = True
-            desktop_metrics = desktop.get_current_metrics()
-
-            time_multiplier = int(60 / POLL_INTERVAL_SEC)
-
-            X_live = [[
-                face_metrics['ear'],
-                face_metrics['perclos'],
-                face_metrics['is_closed'],
-                desktop_metrics['active_app_encoded'],
-                desktop_metrics['keystrokes'] * time_multiplier,
-                desktop_metrics['mouse_clicks'] * time_multiplier
-            ]]
-
-            raw_ml_score = model.predict(pd.DataFrame(X_live, columns=model.feature_names_in_))[0]
-
-            base_score = 50.0
-            if face_metrics['is_closed'] == 1 or face_metrics['perclos'] > 0.4:
-                base_score = 10.0
-            elif desktop_metrics['active_app_encoded'] in [1, 2]:
-                base_score = 75.0
-            else:
-                base_score = 40.0
-
-            hybrid_score = (base_score * 0.6) + (raw_ml_score * 0.4)
-
-            if smoothed_score is None:
-                smoothed_score = hybrid_score
-            else:
-                smoothed_score = (SMOOTHING_FACTOR * hybrid_score) + ((1.0 - SMOOTHING_FACTOR) * smoothed_score)
-
-            current_state = classify_with_hysteresis(smoothed_score, current_state)
-            companion.send_packet(current_state, smoothed_score)
-
-            print(f"App: {desktop_metrics['active_app_name']} | Keys: {desktop_metrics['keystrokes']} (x{time_multiplier}) | PERCLOS: {face_metrics['perclos']:.2f}")
-            print(f"Logic: {base_score} | ML: {raw_ml_score:.1f} | Final: {smoothed_score:.1f} | State: {STATE_NAMES[current_state]}\n")
-
-            last_poll_time = time.time()
-            desktop.reset_metrics()
-
-        current_time = time.time()
+        current_time = time.monotonic()
 
         # Log telemetry every 1 second OR if we just did a full inference
         if full_inference_triggered or (current_time - last_log_time >= LOG_INTERVAL_SEC):
@@ -301,7 +286,8 @@ def main():
             cpu_usage = psutil.cpu_percent(interval=None)
             ram_usage = psutil.virtual_memory().percent
 
-            writer.writerow([current_time, cpu_usage, ram_usage, loop_time_ms, full_inference_triggered])
+            writer.writerow([time.time(), cpu_usage, ram_usage, loop_time_ms, full_inference_triggered,
+                             round(scorer.score, 2), round(scorer.target, 2), scorer.reason])
             last_log_time = current_time
 
     # Cleanup
@@ -309,10 +295,7 @@ def main():
     companion.close()
     desktop.close()
 
-    try:
-        vision.detector.close()
-    except AttributeError:
-        pass
+    vision.close()
 
     cap.release()
     cv2.destroyAllWindows()
