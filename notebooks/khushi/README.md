@@ -85,7 +85,7 @@ Current Status: The model now outputs a wider, accurate score distribution. Mino
 # Lab Notebook - 10/16/2026
 
 <img width="584" height="694" alt="Screenshot 2026-12-10 at 3 45 06 PM" src="<img width="601" height="151" alt="Screenshot 2026-12-10 at 3 45 56 PM" src="https://github.com/user-attachments/assets/437612ea-2e3e-45fc-a063-b26ba4fb965d" />
-https://github.com/user-attachments/assets/dc683609-5a37-48e3-846b-86765b4afa75" />
+
 
 # Lab Notebook - 10/11/2026
 **Topic:** ## Post Design Review Complexity Iterations
