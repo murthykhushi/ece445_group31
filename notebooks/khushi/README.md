@@ -1,3 +1,9 @@
+# **Lab Notebook**- 11/30/2026
+**Summary**: 
+- Final work on project
+- PCB functional --> need to put into the housing
+- We opened the stuffed animal, took out stuffing, mounted PCB board and did final cosmetic touches on the pet
+
 # Lab Notebook - 11/16/2026
 **Topic:** V2 board soldering 
 
