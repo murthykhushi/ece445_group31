@@ -83,9 +83,18 @@ Current Status: The model now outputs a wider, accurate score distribution. Mino
 --------
 
 # Lab Notebook - 10/16/2026
+**Topic: ## Architecture & ML Pipeline Initialization**
+<img width="584" height="694" alt="Screenshot 2026-12-10 at 3 45 06 PM" src="<img width="601" height="151" alt="Screenshot 2026-12-10 at 3 45 56 PM" src="https://github.com/user-
 
-<img width="584" height="694" alt="Screenshot 2026-12-10 at 3 45 06 PM" src="<img width="601" height="151" alt="Screenshot 2026-12-10 at 3 45 56 PM" src="https://github.com/user-attachments/assets/437612ea-2e3e-45fc-a063-b26ba4fb965d" />
+This portion bridges the core software architecture and machine learning pipeline to transition the desktop companion from a basic heuristic formula to a data-driven Random Forest regression model.
 
+Core Scripts
+data_logger.py: This is the file that captures the data for the model. It runs in the background to capture peripheral telemetry and self-reported focus scores via UI pop-ups, saving them to synchronized CSVs.
+train_model.py: Supervised learning script that ingests the logged CSVs, performs feature encoding, trains the Random Forest Regressor, and saves the serialized model binary.
+live_inference.py: The live execution script that loads the trained model, smooths the predictions via an EMA filter, and streams the final focus scores over serial to the STM32 microcontroller.
+Sensor Modules
+vision_pipeline.py: Called by the main scripts to process webcam frames using MediaPipe, calculating Eye Aspect Ratio (EAR) and rolling Percentage of Eye Closure (PERCLOS).
+desktop_pipeline.py: Called by the main scripts to asynchronously track keystroke volume, mouse clicks, and the active macOS application using background threads.
 
 # Lab Notebook - 10/11/2026
 **Topic:** ## Post Design Review Complexity Iterations
