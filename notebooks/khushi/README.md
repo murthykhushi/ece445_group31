@@ -54,7 +54,8 @@ Optimize the Python live inference pipeline to guarantee host PC CPU utilization
 The pipeline now successfully satisfies the host PC efficiency requirement through hardware-level resolution downscaling rather than software-level time delays. This setup ensures stable A/B test telemetry for the final project report while maintaining the low-latency response required for the hybrid heuristic/ML focus ensemble.
 
 # Lab Notebook - 10/27/2026
-<img width="652" height="154" alt="Screenshot 2026-12-10 at 3 46 20 PM" src="https://github.com/user-attachments/assets/af5efc1e-e51a-4404-8f4f-4b2cd30c32c7" />**Topic:** Data Collection, Model Training & Live Iterations (Part 2) 
+<img width="652" height="154" alt="Screenshot 2026-12-10 at 3 46 20 PM" src="https://github.com/user-attachments/assets/af5efc1e-e51a-4404-8f4f-4b2cd30c32c7" />
+**Topic:** Data Collection, Model Training & Live Iterations (Part 2) 
 
 Logged a mathematically balanced dataset of 40 additional samples to inject contrast between high-focus coding sessions and low-focus distracted states. Training on this updated dataset improved model accuracy significantly, achieving an $R^2$ score of 0.52 and a Mean Absolute Error of 17.16. Extracted feature importances confirmed the Random Forest model successfully fuses physical engagement (keystrokes weighted at 54.4%) with visual fatigue (PERCLOS weighted at 21.6%).
 
