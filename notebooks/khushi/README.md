@@ -3,6 +3,8 @@
 - Final work on project
 - PCB functional --> need to put into the housing
 - We opened the stuffed animal, took out stuffing, mounted PCB board and did final cosmetic touches on the pet
+<img width="768" height="1024" alt="92CE4858-F2C6-4A6B-BDDD-81CB9650B5E2_1_105_c" src="https://github.com/user-attachments/assets/3246ec51-af14-4657-adc2-0baa9a6cb13c" />
+
 
 # Lab Notebook - 11/16/2026
 **Topic:** V2 board soldering 
@@ -18,6 +20,7 @@
 
 # Lab Notebook - 11/10/2026
 **Topic:** CPU percentage successfully under 10%
+<img width="739" height="120" alt="Screenshot 2026-12-10 at 3 47 19 PM" src="https://github.com/user-attachments/assets/4d6ab920-113f-4128-b818-f56b1f2a54d8" />
 
 **Objective**: Optimize the live inference script to lower camera cpu usage 
 
@@ -31,6 +34,7 @@ The Live Inference file was using over 15% cpu because of the vision pipeline, I
 
 # Lab Notebook - 11/1/2026
 **Topic:** CPU / GPU Optimizations 
+
 
 **Objective**:
 Optimize the Python live inference pipeline to guarantee host PC CPU utilization remains strictly under the 10% project constraint without compromising the real-time actuation latency of the STM32-controlled servo tail.
@@ -50,8 +54,7 @@ Optimize the Python live inference pipeline to guarantee host PC CPU utilization
 The pipeline now successfully satisfies the host PC efficiency requirement through hardware-level resolution downscaling rather than software-level time delays. This setup ensures stable A/B test telemetry for the final project report while maintaining the low-latency response required for the hybrid heuristic/ML focus ensemble.
 
 # Lab Notebook - 10/27/2026
-
-**Topic:** Data Collection, Model Training & Live Iterations (Part 2) 
+<img width="652" height="154" alt="Screenshot 2026-12-10 at 3 46 20 PM" src="https://github.com/user-attachments/assets/af5efc1e-e51a-4404-8f4f-4b2cd30c32c7" />**Topic:** Data Collection, Model Training & Live Iterations (Part 2) 
 
 Logged a mathematically balanced dataset of 40 additional samples to inject contrast between high-focus coding sessions and low-focus distracted states. Training on this updated dataset improved model accuracy significantly, achieving an $R^2$ score of 0.52 and a Mean Absolute Error of 17.16. Extracted feature importances confirmed the Random Forest model successfully fuses physical engagement (keystrokes weighted at 54.4%) with visual fatigue (PERCLOS weighted at 21.6%).
 
@@ -64,7 +67,8 @@ When testing live, performance accuracy increased noticeably, particularly in id
 
 # Lab Notebook - 10/19/2026
 
-**Topic:** Data Collection, Model Training & Live Iterations
+**Topic:** Data Collection, Model Training & Live Iterations<img width="729" height="139" alt="Screenshot 2026-12-10 at 3 46 49 PM" src="https://github.com/user-attachments/assets/ede983a5-dfe7-4c6f-9f73-bac47c876596" />
+
 
 Completed a 2-hour data session capturing three focus states: very focused, zero focus, and mixed. The logger recorded all 6 features alongside the `focus_score`. The baseline Random Forest model trained on this cleaned data achieved an $R^2$ of ~4% (values were changing though).
 
@@ -80,19 +84,8 @@ Current Status: The model now outputs a wider, accurate score distribution. Mino
 
 # Lab Notebook - 10/16/2026
 
-**Topic:** ## Architecture & ML Pipeline Initialization
-
-This portion bridges the core software architecture and machine learning pipeline to transition the desktop companion from a basic heuristic formula to a data-driven Random Forest regression model.
-
-### Core Scripts
-* **`data_logger.py`**: This is the file that captures the data for the model. It runs in the background to capture peripheral telemetry and self-reported focus scores via UI pop-ups, saving them to synchronized CSVs.
-* **`train_model.py`**: Supervised learning script that ingests the logged CSVs, performs feature encoding, trains the Random Forest Regressor, and saves the serialized model binary.
-* **`live_inference.py`**: The live execution script that loads the trained model, smooths the predictions via an EMA filter, and streams the final focus scores over serial to the STM32 microcontroller.
-
-### Sensor Modules
-* **`vision_pipeline.py`**: Called by the main scripts to process webcam frames using MediaPipe, calculating Eye Aspect Ratio (EAR) and rolling Percentage of Eye Closure (PERCLOS).
-* **`desktop_pipeline.py`**: Called by the main scripts to asynchronously track keystroke volume, mouse clicks, and the active macOS application using background threads.
----
+<img width="584" height="694" alt="Screenshot 2026-12-10 at 3 45 06 PM" src="<img width="601" height="151" alt="Screenshot 2026-12-10 at 3 45 56 PM" src="https://github.com/user-attachments/assets/437612ea-2e3e-45fc-a063-b26ba4fb965d" />
+https://github.com/user-attachments/assets/dc683609-5a37-48e3-846b-86765b4afa75" />
 
 # Lab Notebook - 10/11/2026
 **Topic:** ## Post Design Review Complexity Iterations
