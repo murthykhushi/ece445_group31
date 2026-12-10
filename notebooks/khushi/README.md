@@ -86,7 +86,7 @@ Current Status: The model now outputs a wider, accurate score distribution. Mino
 
 # Lab Notebook - 10/16/2026
 **Topic: ## Architecture & ML Pipeline Initialization**
-<img width="584" height="694" alt="Screenshot 2026-12-10 at 3 45 06 PM" src="<img width="601" height="151" alt="Screenshot 2026-12-10 at 3 45 56 PM" src="https://github.com/user-
+ <img width="558" height="694" alt="Screenshot 2026-12-10 at 4 23 27 PM" src="https://github.com/user-attachments/assets/8da6522f-0849-47e3-9f78-940310285667" />
 
 This portion bridges the core software architecture and machine learning pipeline to transition the desktop companion from a basic heuristic formula to a data-driven Random Forest regression model.
 
