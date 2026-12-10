@@ -119,7 +119,6 @@ Session Summary:
 **Topic:** Design Document Visual Aids
 **Author:** Khushi Murthy
 
----
 
 Goals: 
 * Create a visual aid graphic for the design doc + future reference
