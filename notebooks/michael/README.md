@@ -171,6 +171,65 @@ Look into purchasing the screen from Amazon.
 Finalize the screen mounting position and tail-wagging mechanism.
 
 Bring all physical components to the machine shop so we can begin fitting and fabricating the enclosure.
+<img width="356" height="188" alt="image" src="https://github.com/user-attachments/assets/a06f8d72-cd3f-4c6d-8638-9b44f268054c" />
 
 
 
+**11/3 PCB Revisions and Progress Demo Follow-up **
+Date: November 3rd, 2026
+
+1. KiCad Routing and Checks
+
+Went back through the KiCad schematic and layout. An early check showed zero physical design-rule violations but still had 22 unconnected pads. I worked through the unfinished connections, including parts of the 3.3 V routing, added ground stitching vias, and checked that the board and schematic agreed on the peripheral connections.
+
+The early design also had 0.25 mm traces in parts of the shared 5 V path. I widened the routes supplying the higher-current loads. One of the later layout reviews had a 1.5 mm feeder on the protected 5 V path to the servo and extra vias to connect the power and ground copper.
+
+2. Connector and Fabrication Review
+
+The layout in the October 29 audit was 100 × 80 mm, with two copper layers, four 1/8-inch mounting holes, and a 0.30 mm minimum drill size. I checked J1 for external power, J2 for USB-C, J4 for SWD, J5 for the display, J7 for the servo, J8 for the ultrasonic sensor, and J10 for the external button. I compared J5 against the Elecrow module because the display cable needed to match the actual signal order. J10 was in the schematic and layout but was missing from the reviewed parts list.
+
+By the audited revision, KiCad showed zero errors and zero unconnected pads.
+<img width="545" height="453" alt="image" src="https://github.com/user-attachments/assets/3a3e5715-1773-47a7-8e4e-5ff91d519385" />
+
+3. Servo Failure
+
+Also spent some time following up on why the servo failed during our progress demo, and figured out the need for external power to separate usb rail from peripheral 5v rail. The Python CV prototype sent a command when it detected a face, and the ESP32 used PWM to move the servo. The servo moved at first and then stopped. I spent time checking the Python command, serial connection, PWM output, and signal polarity before finding that the servo itself was damaged. The new version of the board takes external 5 V at J1 and sends it through the fuse and PMOS to the system rail. The HS-311 and HC-SR04 get 5 V from that rail. The AP2112K-3.3 in the reviewed layout provides the logic rail. The host USB VBUS is separate from the external 5 V system rail. I also checked the 470 µF bulk capacitor footprint because the servo can draw a burst of current when it starts moving. For the original AMS1117-3.3 design I estimated how much power the regulator would turn into heat using the input-to-output voltage difference and the assumed logic current.
+
+P_D = (V_in − V_out) × I_load = (5.0 V − 3.3 V) × 0.150 A = 0.255 W
+
+The 150 mA was a design assumption. We later switched to the AP2112K-3.3. The AHCT125 buffer takes the STM32’s outgoing servo PWM and ultrasonic trigger and drives them at 5 V logic levels. For the return path, the HC-SR04 echo goes through a divider that gives about 3.0 V from a nominal 5 V echo. The snooze button has an RC network and a Schmitt-trigger input to clean up the signal. We removed the separate vibration motor and kept the tail as the mechanical feedback.
+
+V_PB0 = V_echo × R_bottom ÷ (R_top + R_bottom)
+
+V_PB0 = 5.0 V × 15.1 kΩ ÷ (10 kΩ + 15.1 kΩ) ≈ 3.008 V
+
+I used the two 5.1 kΩ USB-C pull-downs separately on CC1 and CC2. At ±5%, each should read 5.1 kΩ × (1 ± 0.05), or 4.845–5.355 kΩ, during the unpowered resistance check.
+
+
+
+**11/14 Assembly and Testing **
+
+Started with the STM32F103C8T6 board and left the servo and screen disconnected for the first checks. With only the ST-Link connected, I saw 0 V on the rails in that setup. With the bench supply on, I measured about 5 V and 3.3 V. That gave me a known power setup to use for the rest of bring-up. On November 17 I found that U3 was installed upside down. I corrected its orientation and measured 3.3 V at J4 afterward. J4 is the debug header, with V3V3, SWDIO, SWCLK, ground, and reset. I used the ST-Link V2 and STM32CubeIDE to flash a simple PA1 LED test before trying to run everything on the board.
+The ST-Link could program the STM32, but plugging the board into the PC did not show a USB device. I ran an external high-speed clock (HSE) test so I could check the crystal separately from the USB code. Read RCC->CR = 0x00015B83. HSEON was set, which meant my code had asked the oscillator to start. HSERDY stayed clear. That gave me a smaller problem to work on before going back to the USB connection.
+Resoldered Y1, then tried replacing the 8 MHz crystal. Checked continuity from OSC_IN to Y1 and C13 and from OSC_OUT to Y1 and C14. I also checked the grounds on the crystal and load capacitors. On the scope I saw about 2 V DC on both oscillator pins and no visible 8 MHz signal. The replacement crystal still gave the same failure in that test. The board originally had 10 pF load capacitors. The intended firmware clock tree used the 8 MHz crystal and PLL ×9 for the 72 MHz system clock, with a 48 MHz clock for USB, and I bumped up to 15pF capacitance which ended up working.
+
+For testing the servo the PWM was configured for 50 Hz, which gives a 20 ms period. The compare value sets the pulse width and changes the commanded angle. The servo moved slightly back and forth in the first test, so I had motion to work with before attaching the tail linkage. For the final 72 MHz timer setup I used PSC = 71 and ARR = 19,999. Dividing by PSC + 1 gives a 1 MHz timer tick, so every count is 1 µs. The timer then counts 20,000 ticks per PWM period.
+f_PWM = 72 MHz ÷ (72 × 20,000) = 50 Hz
+T_PWM = 1 ÷ f_PWM = 20 ms
+
+The 20 ms is the full rising-edge-to-rising-edge period. I adjusted the high time using the compare register when changing the servo angle.
+
+We tested the ultrasonic using PB10 for trigger and PB0 for echo. We powered it from 5 V with a common ground. TIM3 gave me microsecond timing for the return pulse. The travel time is for the sound going out and coming back, so the distance calculation divides by two.
+
+I calculated the distance from the measured echo pulse. As a check, with sound traveling at about 343 m/s, a target at 12 cm gives a round-trip echo of about 700 µs.
+
+d = (v_sound × t_echo) ÷ 2 
+t_echo at 12 cm ≈ (2 × 0.12 m) ÷ (343 m/s) ≈ 700 µs
+
+For petting, I polled every 200 ms and required two consecutive readings within 12 cm. A single close reading could come from a brief movement or reflection, so the second reading made it less likely to trigger randomly and we ended up making lots of adjustments to account for sensitivity and jitteriness. 
+
+For our snooze button we traced the external button on J10 to PB1 and checked continuity while working out which header pin went to the button and which went to ground. The final firmware polled PB1 and used a 200 ms software debounce to keep one press from being registered more than once.
+
+Regarding the software side, I reviewed the original weighted focus score with Khushi and looked at the training data and self-reported focus labels. We used webcam features like eye aspect ratio and how much of a recent window the eyes appeared closed, plus counts for keyboard and mouse activity and the active app. The final scoring path combined the Random Forest output with the original weighted score, smoothed the result with an exponential moving average, and kept the score between 0 and 100. One issue I looked at was what happens when the camera loses the face. A missing estimate could skew the eye-closure calculation if we treated it as an ordinary reading. I worked on keeping track of missing or stale observations and using the recent window for features like blink duration, eye closure, and head pose. Worked on splitting data by session so nearby rows from the same recording stayed together. With a random split by row, the model could see almost identical readings during training and then get credit for predicting them in testing. I also looked into a per-user baseline for resting eye shape and typing activity.
+
+I also started looking at implementing the parallel processing pipeline. I decided to use PyTorch and Kornia for the CUDA path. The GPU handled image resizing and normalization, then face detection and landmark inference. The newer path used YuNet for face detection and FAN for landmarks. The CPU captured the camera frame, handled timestamps and transfers, and used the returned landmark coordinates to calculate eye aspect ratio, calibrated head pose, and rolling features. The CPU also ran the model and heuristic, collected OS activity, and sent serial updates to the STM32. I also reused pinned host buffers and GPU buffers and brought back the landmark coordinates instead of transferring a whole processed image.
