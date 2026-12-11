@@ -246,3 +246,11 @@ I also started looking at implementing the parallel processing pipeline. I decid
 **12/01 Final Assembly and Testing **
 At this point we had USB, the display, the ultrasonic sensor, and the servo working in separate tests. I combined them in the STM32 main loop. USB CDC puts incoming bytes in a receive ring buffer. The main loop reads the commands and schedules the next sensor read, state update, and display redraw. TIM2 keeps generating the servo PWM while the loop does that work. The firmware uses four focus states and a separate snooze state. I used hysteresis so a score hovering at a boundary would not cause the face to switch back and forth on every update. The petting and snooze inputs could temporarily change the pet’s behavior while the PC continued sending scores. We fit the Polycase into the stuffed yeti with the PCB on the inside of the lid and the display visible through the cutout on the opposite side. We checked that there was clearance for the servo extension to move the tail, and left the ultrasonic sensor outside near the top so it could see a hand approaching. Routed the sensor wires through their hole and used separate openings for USB and external power. The case also had ventilation slots.
 
+We made sure to check against the R&V requirements and adjusted them to account for the design changes in preparation for the final report
+For the following requirements we made these adjustments:
+	
+DMA display update in ≤100 ms and servo sweep ≥90° in ≤500 ms -> Changed to polling and dirty regions. Used separate alert/petting motion profiles. Kept the original numbers for comparison.
+	
+USB-C 5 V / 3 A power and 3.3 V ±0.1 V logic under load -> Used a separate external supply and kept host VBUS independent. Kept the 3.3 V stability target.
+
+Everything else was generally within the guidelines
