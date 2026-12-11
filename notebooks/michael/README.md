@@ -188,7 +188,9 @@ The early design also had 0.25 mm traces in parts of the shared 5 V path. I wide
 
 The layout in the October 29 audit was 100 × 80 mm, with two copper layers, four 1/8-inch mounting holes, and a 0.30 mm minimum drill size. I checked J1 for external power, J2 for USB-C, J4 for SWD, J5 for the display, J7 for the servo, J8 for the ultrasonic sensor, and J10 for the external button. I compared J5 against the Elecrow module because the display cable needed to match the actual signal order. J10 was in the schematic and layout but was missing from the reviewed parts list.
 
-By the audited revision, KiCad showed zero errors and zero unconnected pads.
+By the audited revision, KiCad showed zero errors and zero unconnected pads. Here is the v1 vs v2 implementation of the PCB
+<img width="682" height="567" alt="image" src="https://github.com/user-attachments/assets/a813557c-32b4-4ee6-9471-46dc456e064d" />
+
 <img width="545" height="453" alt="image" src="https://github.com/user-attachments/assets/3a3e5715-1773-47a7-8e4e-5ff91d519385" />
 
 3. Servo Failure
