@@ -1,5 +1,45 @@
 # Noah's Lab Notebook
 
+## 12/1
+
+### Objectives:
+- Deliver the ECE 445 mock presentation and collect actionable feedback for the final presentation.
+
+### What was done:
+Completed the mock presentation and recorded the following revision items for the final slide deck and delivery:
+
+- Timing: Practice pacing to stay cleanly within the allotted time limit.
+- Technical Emphasis: Shift to a heavier hardware focus and expand hardware coverage across multiple slides rather than compressing it.
+- Audience Alignment: Tailor depth and terminology for the professor.
+- Slide Design: Reduce on-slide text density; move detailed talking points to separate speaker notes during delivery.
+
+## 11/29-11/30
+
+### Objectives:
+- Integrate soldered PCB hardware with firmware and run pre-demo system tests.
+- Prepare hardware and software for the mock presentation.
+
+### What was done:
+Me and Michael came back to school on Sunday to try to fix the USB-C connection (crystal oscillator issue). We had the new components and reflowed the capacitors onto the board. We were able to connect the USB-C and it was detected from our local device. While Michael left to grab the squishmallow enclosure for the project, I was doing more testing when I lost connection with the device. I later figured this issue could be resolved by plugging into specific ports (not entirely sure why since the two I tested between had the same capabilities). The rest of these two days were spent working on firmware.
+
+Some issues ran into during firmware development included petting state management and drawing the face. Because time or resources redrawing the entire screen every time it blinked or transitioned into a new state, we settled for delta rendering, meaning that we redrew sections of the screen pixel-by-pixel. The petting mechanism is still broken as it is ticking every time it increases the score. Will work on this later, but for demonstration purposes it meets all of our high level requirements.
+
+UPDATE:
+I fixed the servo ticking by removing state updates during petting. Redrawing the screen created stall time and paused the servo motion in between updates. Everything works smoothly now and this is likely our final project completed.
+
+## 11/16-11/19
+
+### Objectives:
+- Solder components onto the custom Focus Desk-Companion PCB (11/16).
+- Perform initial board bring-up, power-rail verification, and subsystem testing (11/17–11/18).
+
+### What was done:
+Although we were waiting on our additional round PCBs to arrive at ECEB, we decided to try soldering the version on hand to see what works. This round we had the stencil so Khushi and I spent the evening soldering the components we had available using thermal paste and baking in the PCB oven. I finished by hand soldering the external pins.
+
+The next day, we tried the power-on sequence. We started by measuring the rails powered by the external 5 V power. After fixing the orientation of one of our diodes and an IC with the reflow machine, the readings for those rails were correct, being 5 V and 3.3 V. So our power subsystem looked ok. Next, we attempted connecting to the microcontroller using the ST-link, and it was able to be flashed and detected with the power on. We ran into an error while trying to get the LED working as well as the USB-C connection, and decided to come back the next day to complete component testing.
+
+We then tested each of the components: ultrasonic sensor, LCD screen, button, and servo motor. With each of these working, we focused on finding a solution to the USB-C connection. Our TA Tim gave us hints during the meeting in the morning and we ordered new 15 pF capacitors to try instead of the 10 pF capacitors we were using. Later, I figured that it is because the load capacitance for the crystal oscillator was 10 pF. The two 10 pF we used did not provide enough capacitance. 15 pF with stray capacitance from the board should be enough to get it working. With these tests working, we decided to mount the pieces into the physical enclosement for the mock demo, showing basic functionality without data streaming.
+
 ## 11/9
 
 ### Objectives:
@@ -20,6 +60,44 @@ To test the servo motor functionality, I utilized the small LED setup on GPIO 25
 UPDATE
 
 Before leaving the lab session, Michael was able to bring over the servo we were planning to use. After identifying that we needed separate 5V and 3.3V rails, I identified the LM3940 1-A Low-Dropout Regulator (available in self-service) for our purposes, and added wiring and capacitors to implement the physical servo.
+
+## 11/5
+
+### Objectives:
+- Outline and draft the Individual Progress Report (IPR).
+- Document verified hardware specifications and contingency plans.
+
+### What was done:
+Drafted the introduction, design, and testing sections of the IPR. Formalized the core hardware and interface specifications for the system:
+- USB-C Power/Data: 5.1 kΩ CC termination resistors.
+- Power Regulation: `AMS1117-3.3` voltage regulator rail for 3.3V logic.
+- Display Interface: SPI bus operating at >= 18MHz.Actuation: 50 Hz PWM control signal for the HS-311 servo.
+- Host Pipeline & Contingency: Documented MediaPipe face-detection integration and defined fallback/contingency plans between the ESP32 prototype and final STM32F103C8T6 PCB.
+
+## 11/3
+
+### Objectives:
+- Bring up the ESP32 development board (`2a4rq-esp32`) on Windows 11 using PlatformIO as a functional stand-in for the STM32 PCB.
+- Integrate the ILI9488 SPI TFT display and RCWL-1601 ultrasonic sensor.
+
+### What was done:
+Upload & Power Debugging: Resolved PlatformIO upload failures and 3.3V power instability on Windows 11 by powering the breadboard setup from an external DC bench power supply.
+
+Display Integration: Wired the `ILI9488 TFT SPI` display (non-touch configuration), corrected pin mappings, and flipped the screen orientation 180° to match the enclosure layout.
+
+Sensor & Timer Logic: Added an LED indicator and RCWL-1601 ultrasonic sensor on unused GPIO pins to support snooze functionality. Adjusted timer logic and configured the host polling interval (POLL_INTERVAL_SEC) to 5 seconds for stable testing.
+
+## 10/29
+
+### Objectives:
+- Finalize the Focus Desk-Companion PCB layout in KiCad 10.0.7 and resolve all Design Rule Check (DRC) errors before fabrication.
+
+### What was done:
+Design Revisions: Removed the vibration subsystem from the schematic/layout and finalized mixed 3.3V/5V logic routing alongside dedicated HS-311 servo power.
+
+DRC & Routing Fixes: Resolved annular width DRC violations (actual 0.1000 mm vs. minimum 0.1500 mm constraint) and subsequent layout clearances.
+
+Power & Ground Layout: Configured ground plane fills, verified signal step-down routing for J8, and set power trace widths (EXT_5V / FUSED_5V at 1.0 mm; 3.3V power traces evaluated at 0.5 mm vs. 0.25 mm). Routed 5V power for the display and ultrasonic sensor across top (red) and bottom (blue) copper layers.
 
 ## 10/20
 
@@ -52,6 +130,14 @@ In the lab:
 - We organized our parts by what we can use on breadboard and what we couldn't (eg. sorting the capactiors, resistors, LED, and button)
 - Found equivalent parts from our old ECE kits
 - Built a button for demonstration. Only subsystem we can build with our current parts.
+
+## 10/7
+
+### Objectives:
+- Conduct an in-depth technical review of the power system, display, and mechanical actuation subsystems ahead of the Design Review with the professor and TAs.
+
+### What was done:
+Analyzed technical trade-offs, component selection, hardware integration, pricing, and modular verification plans across the three primary hardware subsystems. Identified potential integration risks (shared 5V/3.3V power draw during servo spikes, SPI throughput for display updates) and prepared justification notes for the Design Review Q&A.
 
 ## 10/6
 
